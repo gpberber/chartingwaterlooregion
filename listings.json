@@ -2,6 +2,7 @@
   {
     "listing": "/index.html",
     "items": [
+      "/posts/introducing-census-trends/index.html",
       "/posts/introducing-vital-statistics/index.html",
       "/posts/welcome/index.html"
     ]

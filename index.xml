@@ -17,7 +17,53 @@
 <width>144</width>
 </image>
 <generator>quarto-1.9.38</generator>
-<lastBuildDate>Tue, 29 Sep 2026 04:00:00 GMT</lastBuildDate>
+<lastBuildDate>Sat, 14 Nov 2026 05:00:00 GMT</lastBuildDate>
+<item>
+  <title>Census trends in Waterloo Region</title>
+  <dc:creator>Greg Berberich</dc:creator>
+  <link>https://chartingwaterlooregion.ca/posts/introducing-census-trends/</link>
+  <description><![CDATA[ 
+
+
+
+
+
+<!-- An announcement, not an analysis: no data, charts or R code, so the post
+     template's data sections (Key terms, Data sources and reliability,
+     Reproducibility) are left out. With no chart PNG, R/seo_post_render.R keeps
+     images/card.png, already 1200 x 630, as the sharing picture. -->
+<p><a href="../../census-trends/index.html"><img src="https://chartingwaterlooregion.ca/posts/introducing-census-trends/images/card.png" class="img-fluid" style="aspect-ratio: 1200 / 560; object-fit: cover; object-position: bottom;" alt="The ten sections of the Census Trends page - Population, Age, Homeownership, Immigration, Language, Income, Dwellings, Education, Households and Shelter costs - over faded lines of population growth since 1996 for Waterloo Region, Ontario and Canada"></a></p>
+<!-- The style above shows the card without the top 70 of its 630 pixel rows,
+     which are blank, so it sits closer to the author line; the file itself
+     stays 1200 x 630 for link previews. -->
+<p>Check out the new <a href="../../census-trends/index.html">Census Trends</a> page for a selective overview of how the Region has changed since 1996. It draws on census data from 2021, 2016, 2006, and 1996 to create a collection of interactive charts that illustrate how key demographic, economic, and housing variables have changed in the Region over those years. Within each section of the page are a set of charts comparing the Region to Ontario and Canada and a set comparing the Region to its cities and townships. A map in each section allows you to see how one key variable differs across “neighbourhoods” (dissemination or enumeration areas in census-speak) throughout the Region. As Statistics Canada releases matching data from the 2026 census, the charts and maps will be updated with the most recent figures. You can reach the page at any time by clicking <strong>Census Trends</strong> in the menu at the top of every page.</p>
+<section id="what-trends-and-changes-does-it-report" class="level2">
+<h2 class="anchored" data-anchor-id="what-trends-and-changes-does-it-report">What trends and changes does it report?</h2>
+<p>The page tracks how the Region has changed since 1996 in ten areas:</p>
+<ul>
+<li><strong>Population:</strong> the number of residents, how fast it has grown, and how densely it is settled</li>
+<li><strong>Age:</strong> the shares of children, working-age adults and seniors, and the median age</li>
+<li><strong>Households:</strong> household size, people living alone, and couples without children at home</li>
+<li><strong>Dwellings:</strong> the shares of apartments and single-detached houses, and the share of homes with no usual residents</li>
+<li><strong>Homeownership:</strong> the shares of households that own and rent their home</li>
+<li><strong>Language:</strong> the shares of people whose mother tongue, and whose language spoken most often at home, is neither English nor French</li>
+<li><strong>Immigration:</strong> the shares of immigrants, non-immigrants and non-permanent residents</li>
+<li><strong>Income:</strong> median household income and how fast it has grown</li>
+<li><strong>Educational attainment:</strong> the highest certificate, diploma or degree people hold, from none to university</li>
+<li><strong>Shelter costs:</strong> the share of households spending 30% or more of their income on shelter, and average monthly costs for owners and renters</li>
+</ul>
+<p>Some of these statistics will be analyzed in more detail in posts of their own. If there’s a variable you’d like to see added, email me at <a href="mailto:greg@chartingwaterlooregion.ca">greg@chartingwaterlooregion.ca</a>.</p>
+
+
+</section>
+
+<div id="quarto-appendix" class="default"><section class="quarto-appendix-contents" id="quarto-reuse"><h2 class="anchored quarto-appendix-heading">Reusing this post</h2><div class="quarto-appendix-contents"><div>The text and charts in this post are free to copy, share, or republish, including in the news, as long as you credit Charting Waterloo Region and link to the post (Creative Commons CC BY 4.0). The code is MIT licensed; data stays under the licence of its original source, listed above. Material quoted from other sources stays under its owner's terms.<a rel="license" href="https://creativecommons.org/licenses/by/4.0/">(View License)</a></div></div></section></div> ]]></description>
+  <category>Site news</category>
+  <category>Census</category>
+  <guid>https://chartingwaterlooregion.ca/posts/introducing-census-trends/</guid>
+  <pubDate>Sat, 14 Nov 2026 05:00:00 GMT</pubDate>
+  <media:content url="https://chartingwaterlooregion.ca/posts/introducing-census-trends/images/card.png" medium="image" type="image/png" height="76" width="144"/>
+</item>
 <item>
   <title>Monitoring the Region’s pulse with Vital Statistics</title>
   <dc:creator>Greg Berberich</dc:creator>
@@ -55,7 +101,6 @@
 </section>
 
 <div id="quarto-appendix" class="default"><section class="quarto-appendix-contents" id="quarto-reuse"><h2 class="anchored quarto-appendix-heading">Reusing this post</h2><div class="quarto-appendix-contents"><div>The text and charts in this post are free to copy, share, or republish, including in the news, as long as you credit Charting Waterloo Region and link to the post (Creative Commons CC BY 4.0). The code is MIT licensed; data stays under the licence of its original source, listed above. Material quoted from other sources stays under its owner's terms.<a rel="license" href="https://creativecommons.org/licenses/by/4.0/">(View License)</a></div></div></section></div> ]]></description>
-  <category>Snapshot</category>
   <category>Site news</category>
   <category>Vital Statistics</category>
   <guid>https://chartingwaterlooregion.ca/posts/introducing-vital-statistics/</guid>
