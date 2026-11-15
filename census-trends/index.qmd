@@ -1,0 +1,3896 @@
+---
+title: "Census Trends"
+description: "An overview of demographic, economic, and housing trends and changes in Waterloo Region using census data going back to 1996."
+image: images/card.png   # the link image, drawn by R/make_card.R
+draft: false
+# The page's last publish date, shown under the description as "Last updated".
+# /publish sets it to the day it publishes this page; there is no need to type it.
+date-modified: 2026-11-14
+language:
+  title-block-modified: "Last updated"   # Quarto's label is "Modified"; this page only
+body-classes: census-trends
+# A page, not a post, so posts/_metadata.yml does not apply here: its
+# execute settings are repeated below so the page shows charts and not code.
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+# Anchor here() to this page so paths work no matter where R starts
+here::i_am("census-trends/index.qmd")
+
+# House colours, ggplot2 theme, and the packages every post uses
+source(here::here("R", "theme_cwr.R"))
+
+# The census figures, 1996 on, from the shared dataset: census_measures (one
+# row per area, census year and measure), census_cpi, census_years, the
+# outlines of the districts, census tracts and dissemination areas, and
+# cp_map_layer(), which joins one year's figures to its outlines for a map.
+# datasets/census-profile/README.md says how each is made.
+source(here::here("datasets", "census-profile", "R", "load.R"))
+
+library(ggiraph)   # interactive layers (geom_point_interactive) for cwr_interactive()
+library(leaflet)   # the street maps
+library(sf)        # the map outlines
+
+# ---- The years -------------------------------------------------------------
+# Worked out from the data, never typed, so adding the 2026 census to the
+# dataset moves every subtitle, tab and note on this page along with it.
+first_year <- census_years |> pull(year) |> min()
+latest_year <- census_measures |> pull(year) |> max()
+
+# Constant dollars: every median income is restated in dollars of the latest
+# income year in the data (02_clean_data.R). Census income is for the year
+# before the census, so for the 2021 census this is 2020.
+base_year <- census_cpi |> filter(base) |> pull(income_year)
+
+# ---- The figures -----------------------------------------------------------
+# A handful of small areas report a median household income of zero or less
+# (nine dissemination areas in 2001, seven in 2006): areas of a few
+# households where the published median is not a usable figure. They are
+# treated as not reported. The maps do the same in ct_map(), below, which
+# reads its figures through cp_map_layer().
+#
+# The page shows every other census from 1996 - 1996, 2006, 2016 - plus 2021,
+# the latest: 2001 and 2011 are left out of every chart and map (Greg,
+# 2026-11-10). The dataset keeps them; only this page drops them, so taking a
+# year out of `left_out_years` puts it back everywhere. A new census (2026)
+# is shown without being added here.
+left_out_years <- c(2001, 2011)
+
+census_data <- census_measures |>
+  filter(!year %in% left_out_years) |>
+  mutate(value = if_else(str_starts(measure, "median") & value <= 0, NA_real_, value))
+
+# Each district's name by its code, for the map hovers
+district_names <- census_data |>
+  filter(level == "district") |>
+  distinct(csd_uid = geo_uid, district = geo_name)
+
+# Number formats used in the hovers and alt text
+percent_1 <- label_percent(accuracy = 0.1, scale = 1)   # 15.5 -> "15.5%"
+one_decimal <- label_number(accuracy = 0.1, big.mark = ",")
+two_decimals <- label_number(accuracy = 0.01)
+whole <- label_number(big.mark = ",", accuracy = 1)
+dollars <- label_dollar(accuracy = 1)
+
+# ---- The three places --------------------------------------------------------
+# Every trend chart draws the Region in blue, Ontario in silver and Canada in
+# red, the colours Vital Statistics uses, so one key at the top of the page
+# covers every chart (rule 2: blue the focus, red the main comparison, silver
+# everyone else).
+ct_colours <- set_names(manual_3_colours, c("Canada", "Ontario", cwr_region))
+
+# One measure for Canada, Ontario and the Region, renamed for ct_line(): x the
+# census year, y the value, geo the place. geo is a factor in the colours'
+# order, so the Region's line is drawn last, on top.
+ct_places <- function(measure_name) {
+  census_data |>
+    filter(measure == measure_name, level %in% c("canada", "ontario", "region"), !is.na(value)) |>
+    mutate(
+      geo = case_when(
+        level == "canada" ~ "Canada",
+        level == "ontario" ~ "Ontario",
+        .default = cwr_region
+      ) |>
+        factor(levels = names(ct_colours))
+    ) |>
+    select(geo, x = year, y = value, numerator, denominator, percent_lower, percent_upper)
+}
+
+# One measure for the seven districts and, unless include_region = FALSE, the
+# Region, for ct_dumbbell(): place, year and value
+ct_districts <- function(measure_name, include_region = TRUE) {
+  census_data |>
+    filter(measure == measure_name,
+           level %in% c("district", if (include_region) "region"),
+           !is.na(value)) |>
+    mutate(place = if_else(level == "region", cwr_region, geo_name)) |>
+    select(place, year, value)
+}
+
+# ---- One line chart, many times ----------------------------------------------
+# Every trend chart is the same picture: the three places over the census
+# years. So it is built once, here, from the house ggline template
+# (cwr-charts, lines.md) as Vital Statistics' vs_line() builds its annual
+# charts, and each chunk below hands it its data and adds its own labs(). The
+# charts carry no line labels and no legend: the key at the top of the page
+# names the three colours. Hovering over a point shows the place, the census
+# year and the value.
+#
+# `y_labels` formats the axis numbers, `y_breaks` places them (ggplot's own
+# choice unless a chart gives its own), `y_limits = c(0, NA)` starts the axis
+# at zero for shares too close to it for a cut axis, `tip` the value in the hover,
+# `zero_line` draws a darker line at zero for values that go below it, and
+# `index` is an index chart's base (100), which cwr_right_axis() treats as it
+# would zero.
+#
+# `growth = TRUE` writes each place's growth from the first census drawn to
+# the latest beside its last point, as the dumbbells do (Greg, 2026-11-14):
+# "Growth, 1996-2021: 19%" by the top line, so the words and years are said
+# once, and the bare "17%" by the others, each in its line's colour, since the lines carry no
+# names. Each label ends at its line's last point, the top line's above it
+# and the others' below, placed by cwr_point_labels() a set distance in mm
+# from the point and moved clear of the lines across its width on each drawn
+# version. The hover gives the growth too.
+ct_line <- function(plot_data,
+                    y_labels = label_number(accuracy = 1),
+                    y_breaks = waiver(),
+                    y_limits = NULL,
+                    tip = percent_1,
+                    zero_line = FALSE,
+                    index = NULL,
+                    growth = FALSE) {
+  # What the hover shows: the place in bold, the census year, and the value.
+  # Each point gets an id shared by its two hover layers below.
+  # Each place's growth from its first census drawn to its latest, in whole
+  # percent (growth_percent(), below), for the labels and the hover
+  growth_rows <- plot_data |>
+    arrange(x) |>
+    summarise(first_x = first(x), start = first(y), x = last(x), y = last(y), .by = geo) |>
+    mutate(growth_words = growth_percent(start, y))
+
+  hover_data <- plot_data |>
+    left_join(select(growth_rows, geo, first_x, last_x = x, growth_words), join_by(geo)) |>
+    mutate(
+      hover_id = str_c(geo, "-", x),
+      tooltip = str_glue(
+        "<b>{geo}</b><br>Census {x}<br>{tip(y)}",
+        # the growth goes with the latest point's hover
+        "{if_else(growth & x == last_x, str_c('<br>Growth since ', first_x, ': ', growth_words), '')}"
+      )
+    )
+
+  # The growth labels: the top line's above its last point, the others' below,
+  # each ending at the point (hjust = 1) so it stays clear of the axis numbers
+  # on the right. point_size is the dots' size, so the gap is measured from a
+  # dot's edge; leader = NA, since the colour says whose label it is.
+  # One label layer per line: each label is kept clear of its own line only.
+  # cwr_point_labels() moves a label clear of every line it is given across
+  # its width, and a label below the Region's last point, given all three,
+  # sank past Canada's line underneath to sit beside Canada's own label.
+  growth_layers <- if (growth) {
+    # highest latest figure first: the top line
+    growth_rows |>
+      arrange(desc(y)) |>
+      mutate(
+        top = row_number() == 1,
+        label = if_else(top, str_c("Growth, ", first_x, "-", x, ": ", growth_words), growth_words)
+      ) |>
+      pmap(\(geo, x, y, label, top, ...) {
+        place <- geo
+        labels <- tibble(x = x, y = y, label = label) |>
+          cwr_point_labels(x = x, y = y, label = label,
+                           position = if (top) "above" else "below", hjust = 1,
+                           point_size = 1.8, leader = NA,
+                           lines = plot_data |> filter(geo == place) |> select(x, y, group = geo)) |>
+          # the place, for the label's colour, and percentages, not values
+          # on the axis
+          mutate(geo = place, not_axis_units = TRUE)
+        # in the line's colour, plain type like the dumbbells' (cwr_label(): a
+        # halo where a label crosses a gridline)
+        cwr_label(
+          data = labels,
+          aes(x = x, y = y, label = label, hjust = hjust, vjust = vjust, colour = geo),
+          inherit.aes = FALSE,
+          size = 3.2
+        )
+      })
+  }
+
+  # Room either side of the lines: on the right for the axis numbers, which
+  # sit above their gridlines and end where the gridlines end, and clear of
+  # the end dots (the same shares as Vital Statistics' annual charts)
+  right_room <- 0.07
+  left_room <- 0.06
+
+  p <- ggplot(plot_data, aes(x = x, y = y, colour = geo))
+
+  if (zero_line) {
+    p <- p + geom_hline(yintercept = 0, colour = "grey40", linewidth = 0.4)
+  }
+
+  p <- p +
+    geom_line(linewidth = 0.8) +
+    # A dot for each census, since six points are few enough to mark
+    geom_point(size = 1.8) +
+    scale_x_continuous(
+      # a tick for each census year in the data, and no minor ticks: ggplot's
+      # default would put them between censuses, where there is no figure
+      # (cwr-charts rule 4b)
+      breaks = sort(unique(pull(plot_data, x))),
+      minor_breaks = NULL,
+      expand = expansion(mult = c(left_room, right_room))
+    ) +
+    # The hover layers (cwr-charts rule 3c). Small invisible dots that appear
+    # on hover to mark the point...
+    geom_point_interactive(
+      data = hover_data, aes(data_id = hover_id),
+      size = 2.5, alpha = 0
+    ) +
+    # ...under large invisible squares that catch the mouse anywhere near a
+    # point and carry the tooltip. The squares go on top, so a dot drawn over
+    # them never takes the mouse at the very point a reader aims for.
+    geom_point_interactive(
+      data = hover_data, aes(tooltip = tooltip, data_id = hover_id),
+      shape = 15, size = 7, alpha = 0
+    ) +
+    # The growth labels, one layer per line (above)
+    growth_layers +
+    scale_y_continuous(
+      position = "right",
+      breaks = y_breaks,
+      labels = y_labels,
+      limits = y_limits,
+      expand = expansion(mult = c(0.02, 0.08))
+    ) +
+    # No legend: the key at the top of the page covers every chart
+    scale_colour_manual(values = ct_colours, guide = "none") +
+    guides(x = guide_axis(minor.ticks = FALSE))
+
+  # Right-axis numbers above their gridlines (cwr-charts rule 6), with 0
+  # labelled, or a zig-zag and a short baseline when the axis does not reach
+  # zero (rule 6a); on an index chart the base takes zero's place
+  p + cwr_right_axis(index = index)
+}
+
+# The alt text's last sentences for a trend chart: the latest census's
+# figures for the three places, Region first, worked out from the data so
+# they cannot go stale. `fmt` formats the values. With `growth = TRUE` (as
+# for ct_line()) it adds each place's growth from the first census drawn.
+ct_line_alt <- function(plot_data, what, fmt, growth = FALSE) {
+  years <- range(pull(plot_data, x))
+  # the census years drawn, in words ("1996, 2006, 2016, and 2021")
+  drawn <- plot_data |> pull(x) |> unique() |> sort() |> str_flatten_comma(", and ")
+  latest <- plot_data |>
+    arrange(x) |>
+    mutate(start = first(y), .by = geo) |>
+    filter(x == years[2]) |>
+    arrange(desc(geo)) |>
+    mutate(
+      place = if_else(geo == cwr_region, "Waterloo Region", as.character(geo)),
+      words = str_glue("{place} {fmt(y)}{if (growth) str_c(', growth ', growth_percent(start, y)) else ''}")
+    ) |>
+    pull(words) |>
+    str_flatten_comma(", and ")
+  str_glue(
+    "Line chart of {what} in the censuses of {drawn}, for Waterloo Region, ",
+    "Ontario and Canada. In {years[2]}{if (growth) str_c(', with growth since ', years[1]) else ''}: {latest}. ",
+    "Hovering over a point shows its place, census year and value",
+    "{if (growth) ', and the latest point its growth' else ''}."
+  )
+}
+
+# ---- One dumbbell chart, many times ------------------------------------------
+# The districts' change from the first census to the latest, from the house
+# ggdumbbell template (cwr-charts, comparisons.md): a silver dot for the
+# first census, a blue one for the latest, joined by a line, one row per
+# district, the Region in bold among them. Rows are ordered by the latest
+# figure, the largest at the top. (Alternative: the template's order, by the
+# first figure, which reads as "who started where".)
+#
+# `plot_data` comes from ct_districts(). `x_labels` formats the axis numbers,
+# `x_breaks` places them (a breaks function such as breaks_width(25000);
+# scales' own choice unless a chart gives its own), `tip` the values in the
+# hover, which shows both years, and `x_from` is where the axis starts.
+#
+# By default the start follows the house rule for dumbbells (cwr-charts rule
+# 6e, Greg 2026-11-14: "dumbbells always cut"): the highest gridline at least
+# half a step below the lowest dot, so no dot sits on or just past the first
+# gridline - 60.2 with a step of 2 starts at 58, not 60. Never below 0: when
+# the lowest dot is less than half a step above zero, the axis starts at 0.
+# The step is the one finally drawn, so cwr_figure() / cwr_interactive() work
+# the start out again for each version's own gridlines
+# (cwr_fit_gridline_gaps(), R/figures.R): a phone with coarser gridlines may
+# start lower than the desktop. A number given as `x_from` is kept as it is,
+# for a chart Greg wants started elsewhere. An axis from 0 has its black line
+# at 0; one that starts higher has no black line and no break symbol, since a
+# dumbbell is read by the gap between its dots (rule 6e).
+#
+# Three house rules shape it (cwr-charts rules 3j, 3k and 4c, Greg 2026-11-10):
+#   - a row whose two dots would cover each other draws them as half dots,
+#     the smaller figure's on the left, decided on each drawn version;
+#   - the years are named under the top row's dots, centred on them, and
+#     pushed apart left and right where the dots are too close for both;
+#   - every gridline meets the rows' faint lines: the lines run out to the
+#     last gridline, and the panel stops just past it, so no gridline stands
+#     on its own beyond the rows.
+#
+# `growth = TRUE` writes each row's growth from the first census to the
+# latest, in percent, centred above its dumbbell: "Growth: 45%" on the top
+# row, so the word is said once, and the bare "45%" on the others (Greg,
+# 2026-11-12). The hover gives it too. Growth is worked out from the two
+# figures drawn, so it always agrees with them.
+
+# Growth from `start` to `end` in whole percent, as the labels and hover
+# show it ("45%", "-3%" with a true minus sign)
+growth_percent <- function(start, end) {
+  label_number(accuracy = 1, suffix = "%", style_negative = "minus")((end / start - 1) * 100)
+}
+
+#
+# A place whose latest figure was blanked - a 2021 long-form share rated E or
+# F, which the site never uses (cwr-charts rule 9b) - keeps its row, at the
+# bottom, with its first dot and a grey `not_reported` label where the latest
+# would be. The chunk passes the label with its note key ("Not reported²")
+# and writes the stock note out in its caption.
+
+ct_dumbbell <- function(plot_data,
+                        x_labels = label_number(accuracy = 1),
+                        x_breaks = waiver(),
+                        tip = percent_1,
+                        x_from = NULL,
+                        growth = FALSE,
+                        not_reported = "Not reported",
+                        year_row = NULL) {
+  years <- range(pull(plot_data, year))
+  first_label <- as.character(years[1])
+  latest_label <- as.character(years[2])
+
+  wide <- plot_data |>
+    filter(year %in% years) |>
+    mutate(series = if_else(year == years[1], "start", "end")) |>
+    pivot_wider(id_cols = place, names_from = series, values_from = value) |>
+    # A place with no first figure has no dumbbell to draw; one missing only
+    # its latest keeps its row (above). The rows of ct_districts() drop blanked
+    # figures, so a missing latest arrives as no row at all, an NA here.
+    filter(!is.na(start)) |>
+    mutate(
+      # Largest latest figure at the top; a row with none at the bottom
+      place = reorder(place, coalesce(end, -Inf)),
+      # cwr_short_name(): the house short form of a long district name (rule 2b)
+      y_label = if_else(place == cwr_region,
+                        str_glue("**{cwr_region}**"),
+                        cwr_short_name(as.character(place))),
+      hover_id = as.character(place),
+      growth_words = growth_percent(start, end),
+      tooltip = str_glue(
+        "<b>{place}</b><br>{first_label}: {tip(start)}<br>{latest_label}: ",
+        "{if_else(is.na(end), 'not reported, sampling error too large', tip(end))}",
+        "{if (growth) str_c('<br>Growth: ', growth_words) else ''}"
+      )
+    )
+
+  # The labels for the y axis, worked out before the plot so the scale does
+  # not have to look them up inside the data
+  y_labels <- wide |> select(place, y_label) |> deframe() |> map_chr(as.character)
+
+  x_max <- wide |> select(start, end) |> unlist() |> max(na.rm = TRUE)
+  x_min <- wide |> select(start, end) |> unlist() |> min(na.rm = TRUE)
+  break_fun <- if (is.function(x_breaks)) x_breaks else extended_breaks()
+
+  # The gridlines, worked out here rather than left to ggplot, so the rows'
+  # faint lines can run exactly to the last one. With no `x_from`, the step is
+  # the one the breaks function (scales' extended_breaks() unless the chart
+  # gave one) picks for the figures' range, and the axis starts at the highest
+  # multiple of it at least half a step below the lowest figure (above), the
+  # gridlines running on from there. With an `x_from`, the breaks function is
+  # asked for breaks from it to the largest figure, x_from itself always the
+  # first. Either way the last gridline kept is the first that the data do
+  # not run more than a quarter of a step past (the house rule for value
+  # axes, cwr_gridline_reach in R/right_axis.R), so every dot sits near one.
+  auto_start <- is.null(x_from)
+  if (auto_start) {
+    # (purrr::discard(): scales has a discard() of its own)
+    step <- break_fun(c(x_min, x_max)) |> purrr::discard(is.na) |> sort() |> diff() |> first()
+    # the house rule's start (cwr_range_start(), R/figures.R)
+    x_from <- cwr_range_start(x_min, step)
+    breaks <- round(x_from + step * seq(0, ceiling((x_max - x_from) / step) + 1), 10)
+  } else {
+    if (x_min < x_from) stop("ct_dumbbell(): a figure (", x_min, ") lies below x_from (", x_from, ")")
+    breaks <- break_fun(c(x_from, x_max))
+    breaks <- sort(unique(c(x_from, breaks[!is.na(breaks) & breaks > x_from])))
+    step <- diff(breaks)[1]
+  }
+  cut_axis <- x_from > 0
+  if (max(breaks) < x_max - 0.25 * step) breaks <- c(breaks, max(breaks) + step)
+  breaks <- breaks[breaks <= min(breaks[breaks >= x_max - 0.25 * step])]
+  # Where the rows' lines end: the last gridline, or the last dot if it lies a
+  # little beyond it
+  x_end <- max(c(breaks, x_max))
+  # Where the panel starts: at its first gridline, 0 or x_from. A dumbbell is
+  # read by the gap between its dots, not by their distance from zero, so an
+  # axis starting above zero needs no break symbol (Greg, 2026-11-10)
+  x_floor <- x_from
+
+  # One row per dot, for the half dots: in a pair that overlaps, the smaller
+  # figure takes the left half and the larger the right (the first census the
+  # left, if the two are equal). start and end stay on each row, so the
+  # overlap can be judged on the page as each version is drawn.
+  dots <- wide |>
+    pivot_longer(c(start, end), names_to = "series", values_to = "value", cols_vary = "slowest") |>
+    # no dot where a figure was not reported
+    filter(!is.na(value)) |>
+    left_join(select(wide, place, start, end), join_by(place)) |>
+    mutate(side = if_else(rank(value, ties.method = "first") == 1, "left", "right"), .by = place)
+
+  # The two years named under the top row's dots, centred on them, in place of
+  # a legend (rule 3). cwr_point_labels() places each a set distance in mm
+  # below its dot, measured again on the phone, and moves the two apart when
+  # they would run into each other. The top row is the last level, so its y
+  # position is the number of rows. `year_row` names another place's row for
+  # them, when the top row's dots sit so near the panel's edge that a year
+  # would run off it.
+  label_place <- year_row %||% last(levels(pull(wide, place)))
+  top_dots <- dots |>
+    filter(place == label_place) |>
+    mutate(label = if_else(series == "start", first_label, latest_label))
+  year_labels <- top_dots |>
+    cwr_point_labels(x = value, y = match(label_place, levels(pull(wide, place))), label = label,
+                     position = "below", point_size = 4) |>
+    # years, not values on the axis: cwr_check_label_units() skips them
+    mutate(not_axis_units = TRUE)
+
+  # The growth labels, centred above each dumbbell: at the midpoint of its two
+  # dots, placed by cwr_point_labels() a set distance in mm above a dot's top
+  # edge (point_size = 4, the dots' size), so a short dumbbell's label clears
+  # its dots too. A row's y position is its number in the order drawn. Only
+  # made when the chart shows them: a growth from zero (a township's 0
+  # non-permanent residents) has no label to measure.
+  growth_labels <- if (growth) wide |>
+    mutate(
+      row = as.integer(place),
+      mid = (start + end) / 2,
+      label = if_else(row == nrow(wide), str_c("Growth: ", growth_words), growth_words)
+    ) |>
+    # no growth where the latest figure was not reported
+    filter(!is.na(end)) |>
+    # x_floor: on an axis from zero, a label slid left stops clear of the
+    # black line at zero instead of running over it (the phone's townships).
+    # leader = NA: no leader line from a slid label to its row, which already
+    # says whose it is
+    cwr_point_labels(x = mid, y = row, label = label, position = "above", point_size = 4,
+                     x_floor = if (cut_axis) NULL else 0, leader = NA) |>
+    # percentages, not values on the axis
+    mutate(not_axis_units = TRUE)
+
+  # "Not reported" beside the first dot of a row whose latest figure was
+  # blanked, placed by cwr_point_labels() a set distance in mm to the dot's
+  # right; the row's y position is its number in the order drawn. No rows, no
+  # labels.
+  not_reported_rows <- wide |>
+    mutate(row = as.integer(place), label = not_reported) |>
+    filter(is.na(end))
+  not_reported_labels <- if (nrow(not_reported_rows) > 0) {
+    not_reported_rows |>
+      cwr_point_labels(x = start, y = row, label = label, position = "right", point_size = 4) |>
+      mutate(not_axis_units = TRUE)
+  }
+
+  # The rows with both figures, for the line joining them and the latest dot
+  both <- \(data) filter(data, !is.na(end))
+
+  p <- ggplot(wide) +
+    # A faint line across each row, from the axis's start to the last
+    # gridline, so the eye can follow it and every gridline meets it
+    geom_segment(
+      aes(x = x_floor, xend = x_end, y = place, yend = place),
+      colour = "grey80", linewidth = 0.3
+    ) +
+    # The line joining the two years
+    geom_segment(
+      data = both,
+      aes(x = start, xend = end, y = place, yend = place),
+      colour = "grey50", linewidth = 0.7
+    ) +
+    # The black line at zero, on an axis that starts there (rule 6a); an axis
+    # that starts higher has none, since no line there means zero
+    (if (!cut_axis) geom_vline(xintercept = 0, colour = "black", linewidth = 0.5)) +
+    # The two dots, which also carry the hover (both years for the row). A
+    # pair that overlaps on the page is drawn see-through here (alpha 0), so
+    # it still answers the hover, and as half dots below.
+    # (coalesce(): a row with no latest figure has nothing to overlap)
+    geom_point_interactive(
+      aes(x = start, y = place, colour = "start", tooltip = tooltip, data_id = hover_id,
+          alpha = if_else(coalesce(cwr_points_overlap(start, end, 4), FALSE), 0, 1)),
+      shape = 19, size = 4
+    ) +
+    geom_point_interactive(
+      data = both,
+      aes(x = end, y = place, colour = "end", tooltip = tooltip, data_id = hover_id,
+          alpha = if_else(cwr_points_overlap(start, end, 4), 0, 1)),
+      shape = 19, size = 4
+    ) +
+    # The overlapping pairs as half dots of the same size (chart_helpers.R);
+    # a pair that does not overlap is drawn see-through here
+    cwr_half_points(
+      data = dots,
+      aes(x = value, y = place, colour = series, side = side,
+          alpha = if_else(coalesce(cwr_points_overlap(start, end, 4), FALSE), 1, 0)),
+      size = 4
+    ) +
+    # "Not reported", in the grey of the axis labels, where a latest figure
+    # was blanked
+    (if (!is.null(not_reported_labels)) cwr_label(
+      data = not_reported_labels,
+      aes(x = x, y = y, label = label, hjust = hjust, vjust = vjust),
+      inherit.aes = FALSE,
+      colour = "grey30", size = 3.2
+    )) +
+    # The years' names. cwr_label() rather than geom_text() so the halo clears
+    # the row's line; grey30 is the colour theme_cwr() gives the axis labels.
+    cwr_label(
+      data = year_labels,
+      aes(x = x, y = y, label = label, hjust = hjust, vjust = vjust),
+      inherit.aes = FALSE,
+      colour = "grey30", size = 3.2, fontface = "bold"
+    ) +
+    # The growth labels, in plain type so they read apart from the bold years
+    (if (growth) cwr_label(
+      data = growth_labels,
+      aes(x = x, y = y, label = label, hjust = hjust, vjust = vjust),
+      inherit.aes = FALSE,
+      colour = "grey30", size = 3.2
+    )) +
+    scale_colour_manual(values = c(start = cowboysilver, end = dodgerblue), guide = "none") +
+    # alpha is set as is, 0 or 1, not mapped to a range
+    scale_alpha_identity() +
+    scale_x_continuous(
+      labels = x_labels,
+      breaks = breaks,
+      # The panel runs from the first gridline to the last, with room either
+      # side for a dot's radius
+      limits = c(x_floor, x_end),
+      expand = expansion(mult = c(0.02, 0.03)),
+      position = "top"
+    ) +
+    scale_y_discrete(
+      labels = y_labels,
+      # The same room above the top row as below the bottom one: the years'
+      # names sit under the top row's dots, so none is needed above them
+      expand = expansion(add = 0.6)
+    ) +
+    # Horizontal chart: the gridlines run up and down instead of across
+    theme(
+      axis.ticks.x = element_blank(),
+      axis.line.x = element_blank(),
+      panel.grid.major.x = element_line(colour = "grey80", linewidth = 0.3),
+      panel.grid.major.y = element_blank()
+    )
+
+  # A start chosen by the rule is marked on the plot (cwr_range_start()), so
+  # cwr_figure() / cwr_interactive() work it out again for the step each
+  # version finally draws - an axis from 0 included, which may start higher
+  # on a finer step, its black line at zero then dropped
+  if (auto_start) p <- cwr_range_start(p)
+  p
+}
+
+# The alt text's last sentences for a dumbbell chart: each place's two
+# figures, in the chart's order (largest latest figure first), and its growth
+# when the chart shows it (growth = TRUE, as for ct_dumbbell())
+ct_dumbbell_alt <- function(plot_data, what, fmt, growth = FALSE) {
+  years <- range(pull(plot_data, year))
+  rows <- plot_data |>
+    filter(year %in% years) |>
+    mutate(series = if_else(year == years[1], "start", "end")) |>
+    pivot_wider(id_cols = place, names_from = series, values_from = value) |>
+    # a row whose latest figure was blanked comes last, as on the chart
+    filter(!is.na(start)) |>
+    arrange(desc(end)) |>
+    mutate(
+      place = if_else(place == cwr_region, "Waterloo Region", place),
+      words = str_glue(
+        "{place} {fmt(start)} to ",
+        "{if_else(is.na(end), str_c('not reported in ', years[2], ', sampling error too large'), fmt(end))}",
+        "{if (growth) str_c(', growth ', growth_percent(start, end)) else ''}"
+      )
+    ) |>
+    pull(words) |>
+    str_flatten("; ")
+  str_glue(
+    "Dumbbell chart of {what} in {years[1]} and {years[2]}, one row per place, ",
+    "ordered from the highest figure in {years[2]} to the lowest: {rows}. ",
+    "Hovering over a dot shows the place's figures for both years{if (growth) ' and its growth' else ''}."
+  )
+}
+
+# ---- The maps ----------------------------------------------------------------
+# Each map is a street map (OpenStreetMap, which can be dragged and zoomed)
+# with the small areas of one census shaded by a measure, CensusMapper-style.
+# Every year of a measure has the same classes, colours and frame, so the
+# year tabs can be flicked through and compared. Every map is drawn at the
+# smallest area with figures, the dissemination area, long-form measures
+# included (Greg, 2026-11-12); census tracts only where a census has no
+# small-area figure (1996 median income). Each census is drawn on its own
+# areas, which Statistics Canada redraws every census, so the shapes change
+# from one year's tab to the next (Greg, 2026-11-12). (Alternative: the
+# dataset's matched areas, the same in every census, used 2026-11-11 to 11-12
+# and switched off in cp_map_level(), datasets/census-profile/R/helpers.R: a
+# matched area holding a dozen small areas went blank when any one of them
+# was suppressed.)
+
+# The seven districts' outlines (from the latest census; the districts'
+# boundaries have barely moved since 1996), drawn over every map so a
+# reader can find their way, and the frame every map opens on. Leaflet works
+# in latitude and longitude (EPSG 4326), so the outlines are converted from
+# the dataset's metres.
+district_outlines <- census_boundaries_csd |>
+  filter(year == max(year)) |>
+  st_transform(4326)
+map_frame <- district_outlines |> st_bbox() |> as.numeric()
+
+# A map's classes: `cuts` are the class edges, `fmt` formats them. Five
+# classes from four cuts, labelled "Under 5", "5 to 15", ... "50 or more"
+# (each class includes its lower edge), shaded from a pale blue up to the
+# house blue. An area with no figure is grey, "Not reported".
+# (Alternative: classes from the data's quantiles, which would change from
+# year to year and stop the tabs being comparable.)
+#
+# The five blues step down in lightness by about the same amount each time
+# (CIE lightness 95, 80, 63, 45, 33), so neighbouring classes stay apart even
+# at the map's 70% opacity. The ramp used to run on past the house blue to a
+# dark navy, which left the top three classes too alike to tell apart (Greg,
+# 2026-11-10). (Alternative: colorRampPalette() straight from the pale blue to
+# the house blue in Lab space, which steps as evenly but greys the middle
+# classes.)
+ct_classes <- function(cuts, fmt) {
+  labels <- c(
+    str_c("Under ", fmt(first(cuts))),
+    str_c(fmt(head(cuts, -1)), " to ", fmt(tail(cuts, -1))),
+    str_c(fmt(last(cuts)), " or more")
+  )
+  # prismatic turns the house blue's R name ("dodgerblue4") into the hex code
+  # a browser understands. With four cuts the five anchors are the classes'
+  # colours exactly; other numbers of classes are spread along the same ramp.
+  colours <- colorRampPalette(
+    c("#EAF2FB", "#A8CBEB", "#5E9DD6", "#2D6DB0", as.character(prismatic::color(dodgerblue))),
+    space = "Lab"
+  )(length(labels))
+  list(cuts = cuts, labels = labels, colours = set_names(colours, labels))
+}
+
+# The fill's opacity: enough that the shades read clearly, light enough that
+# the streets show through
+map_opacity <- 0.7
+
+# The key above a map (cwr_map_key(), R/maps.R): the classes' swatches in a
+# row, drawn at the map's opacity so they look as the shading does, and
+# "Not reported" standing apart at the end
+ct_key <- function(classes, title) {
+  cwr_map_key(
+    title,
+    labels = c(classes$labels, "Not reported"),
+    colours = map_chr(c(classes$colours, cowboysilver), \(colour) adjustcolor(colour, alpha.f = map_opacity)),
+    apart = c(rep(FALSE, length(classes$labels)), TRUE)
+  )
+}
+
+# The kind of area one census year's map is drawn with, for its title, which
+# names it with its census: "Median age by 2021 dissemination area" (Greg,
+# 2026-11-12). A map drawn by its census's smallest areas throughout is
+# "dissemination area" (2006 on) or "enumeration area" (1996, the census
+# before dissemination areas existed). A map that mixes kinds - 1996 income,
+# by census tract with two districts whole - is "small area", and its title
+# keys that to a note saying what the small areas are (ct_area_words()).
+# Both terms are defined in the README's Key terms.
+ct_area_kind <- function(measure_name, census_year) {
+  if (cp_map_level(measure_name, census_year) != "da") return("small area")
+  census_boundaries_da |>
+    st_drop_geometry() |>
+    filter(year == census_year) |>
+    distinct(area_type) |>
+    pull(area_type) |>
+    str_to_lower()
+}
+
+# What a map's "small areas" are, for the note keyed on "small area" in the
+# title of a map that mixes kinds of area (Greg, 2026-11-12): the words that
+# follow "Small areas are 1996" in its note. Each kind with its districts, the
+# kind covering the most districts first: "census tracts for Cambridge,
+# Kitchener, N. Dumfries, Waterloo and Woolwich, and whole districts for
+# Wellesley and Wilmot" (1996 income, by census tract, with Wellesley and
+# Wilmot whole since they had no tracts). One kind throughout gives just that
+# kind, "dissemination areas". Only the words are worked out here; the
+# sentence is written in the chunk (cwr-charts rule 1d). `short_names = FALSE`
+# keeps "North Dumfries" in full, for alt text (cwr-charts rule 2b).
+ct_area_words <- function(measure_name, census_year, short_names = TRUE) {
+  kinds <- cp_map_layer(measure_name, census_year) |>
+    st_drop_geometry() |>
+    left_join(district_names, join_by(csd_uid)) |>
+    filter(!is.na(district)) |>
+    distinct(district, area_type) |>
+    mutate(
+      # "Dissemination area" -> "dissemination areas"; a district drawn as a
+      # single shape -> "whole districts"
+      kind = if_else(area_type == "District", "whole districts", str_c(str_to_lower(area_type), "s")),
+      # Chart text says "N. Dumfries" (cwr-charts rule 2b)
+      district = if (short_names) cwr_short_name(district) else district
+    ) |>
+    arrange(district) |>
+    summarise(
+      n = n(),
+      districts = str_flatten_comma(district, " and "),
+      .by = kind
+    ) |>
+    arrange(desc(n))
+
+  # One kind everywhere: no need to name the districts
+  if (nrow(kinds) == 1) return(pull(kinds, kind))
+
+  kinds |>
+    mutate(words = str_glue("{kind} for {districts}")) |>
+    pull(words) |>
+    str_flatten(", and ")
+}
+
+# One census year's map of one measure.
+#   measure_name, census_year  which figures
+#   classes      from ct_classes()
+#   value_words  a function of (value, numerator, denominator) giving the
+#                hover's figure lines, written in each chunk
+#   title, key_title, caption, alt  as for cwr_leaflet(); the alt text given
+#                is followed by how many areas fall in each class
+ct_map <- function(measure_name, census_year, classes, value_words,
+                   title, key_title, caption, alt) {
+  # Each map chunk writes its tabs' captions out census by census. A census
+  # with none written yet (a new one, say) stops here rather than drawing a map
+  # with no source line.
+  if (is.null(caption)) {
+    stop(str_glue("No caption is written for the {census_year} map of {measure_name}: ",
+                  "add a `{census_year}` entry to tab_captions in its chunk"), call. = FALSE)
+  }
+
+  # A map that mixes kinds of area is titled "by ... small area", which needs
+  # a key and a note saying what its small areas are (the income maps' chunk
+  # shows how). A new census can turn a map mixed, so say so if one has no key.
+  if (str_detect(title, "small area(?!<sup>)")) {
+    warning(str_glue("The {census_year} map of {measure_name} mixes kinds of area: key 'small area' ",
+                     "in its title to a note from ct_area_words(), as the income maps do"), call. = FALSE)
+  }
+
+  areas <- cp_map_layer(measure_name, census_year) |>
+    # Fewer corners: each outline is simplified to within 15 metres of the
+    # original, which cannot be seen at the zoom a district is viewed at and
+    # makes the page much lighter (60 maps of up to 1,000 areas each). Done in the dataset's metres, before the
+    # change to latitude and longitude.
+    st_simplify(preserveTopology = TRUE, dTolerance = 15) |>
+    # Every edge within 50 m of a district line moved onto it, and anything
+    # outside the Region cut away, so the shading meets the district lines
+    # drawn over it exactly (cwr_fit_to_outlines(), R/maps.R). The outlines
+    # are the ones drawn, the latest census's, in the dataset's metres.
+    cwr_fit_to_outlines(filter(census_boundaries_csd, year == max(year))) |>
+    st_transform(4326) |>
+    left_join(district_names, join_by(csd_uid)) |>
+    mutate(
+      # as for census_data in the setup chunk: a median of zero or less is
+      # not reported
+      value = if_else(str_starts(measure_name, "median") & value <= 0, NA_real_, value),
+      # The class an area falls in. cut() puts each value in the interval of
+      # the cuts it falls in, each including its lower edge (right = FALSE)
+      class = cut(value, c(-Inf, classes$cuts, Inf), labels = classes$labels, right = FALSE),
+      fill = coalesce(unname(classes$colours[as.character(class)]), cowboysilver),
+      district = coalesce(district, "Waterloo Region"),
+      area_words = if_else(
+        area_type == "District",
+        "Whole district (no census tracts)",
+        str_c(area_type, " ", geo_uid)
+      ),
+      figure = if_else(is.na(value), "Not reported", value_words(value, numerator, denominator)),
+      hover = str_glue("<b>{district}</b><br>{area_words}<br>{figure}")
+    )
+
+  # How many areas fall in each class, for the alt text
+  class_counts <- areas |>
+    st_drop_geometry() |>
+    mutate(class = coalesce(as.character(class), "Not reported")) |>
+    count(class) |>
+    mutate(class = factor(class, levels = c(classes$labels, "Not reported"))) |>
+    arrange(class) |>
+    mutate(words = str_glue("{class}, {n}")) |>
+    pull(words) |>
+    str_flatten("; ")
+
+  street_map <- leaflet(
+    areas, width = "100%", height = 560,
+    # The mouse wheel scrolls the page, not the map; the + and - buttons
+    # zoom. Quarter steps of zoom let the frame fit the Region closely.
+    options = leafletOptions(scrollWheelZoom = FALSE, zoomSnap = 0.25)
+  ) |>
+    # OpenStreetMap's standard tiles, which add their own credit in the corner
+    addTiles() |>
+    # A layer of its own for the district outlines, above the areas' layer,
+    # so an area brought to the front by hovering never covers them
+    addMapPane("district_outlines", zIndex = 450) |>
+    addPolygons(
+      fillColor = ~fill, fillOpacity = map_opacity,
+      color = "white", weight = 0.5, opacity = 1,
+      label = ~map(hover, htmltools::HTML),
+      # The area under the mouse gets a thicker silver outline: white was too
+      # faint against the palest class (Greg, 2026-11-10). prismatic turns the
+      # R colour name into the hex code a browser understands.
+      highlightOptions = highlightOptions(color = as.character(prismatic::color(cowboysilver)),
+                                          weight = 2.5, opacity = 1, bringToFront = TRUE)
+    ) |>
+    addPolygons(
+      data = district_outlines,
+      fill = FALSE, color = "#4D4D4D", weight = 2, opacity = 1,
+      options = pathOptions(pane = "district_outlines", interactive = FALSE)
+    ) |>
+    fitBounds(map_frame[1], map_frame[2], map_frame[3], map_frame[4]) |>
+    # The hover text goes in a box in the top-right corner, beyond the
+    # Region's north-east edge, so it never covers the area under the pointer
+    # and stays clear of the zoom buttons (R/maps.R; Greg, 2026-11-10)
+    cwr_hover_box(position = "topright")
+
+  # Coordinates to four decimal places (about 10 metres, as fine as the
+  # simplified outlines) instead of fifteen: the same map in far less text.
+  # htmlwidgets counts significant digits, so 6 here is two before the point
+  # and four after it (-80.4471, 43.4512).
+  attr(street_map$x, "TOJSON_ARGS") <- list(digits = 6)
+
+  cwr_leaflet(
+    street_map,
+    legend = ct_key(classes, key_title),
+    title = title,
+    # No subtitle (Greg, 2026-11-12): the census year is in the tab and in
+    # the title ("by 2021 dissemination area")
+    subtitle = NULL,
+    caption = caption,
+    alt = str_glue(
+      "{alt} Number of areas in each class: {class_counts}. ",
+      "Hovering over an area shows its district, its census codes and its figures."
+    )
+  )
+}
+
+# The census years a measure has a Region figure for, newest first: the order
+# of the map tabs, so the latest map is the one a reader sees first
+ct_map_years <- function(measure_name) {
+  census_data |>
+    filter(measure == measure_name, level == "region", !is.na(value)) |>
+    pull(year) |>
+    sort(decreasing = TRUE)
+}
+
+# Writes a map tabset's tabs: a "#### year" heading and a chunk printing that
+# year's map, for each map in `maps`. Run in an `output: asis` chunk inside a
+# `::: panel-tabset` div. knit_child() knits the small child document made
+# here, so each map is printed by a chunk of its own and leaflet's scripts
+# reach the page; a new census year in the data is a new tab with no new
+# code. (Alternative: a hand-written chunk per tab, which would need a new
+# chunk for every map when 2026 arrives.)
+ct_map_tabs <- function(maps, years, label) {
+  fence <- strrep("\x60", 3)   # three backticks, written so as not to end this chunk
+  child <- map2_chr(seq_along(maps), years, \(i, census_year) {
+    str_c(
+      "#### ", census_year, "\n\n",
+      fence, "{r}\n",
+      "#| label: ", label, "-", census_year, "\n",
+      "maps[[", i, "]]\n",
+      fence, "\n"
+    )
+  }) |>
+    str_flatten("\n")
+  cat(knitr::knit_child(text = child, envir = environment(), quiet = TRUE))
+}
+```
+
+In anticipation of the 2026 census data that will begin rolling out soon, the Census Trends page compiles a selection of charts and maps using data from the 2021, 2016, 2006, and 1996 censuses. They provide a 25-year overview of trends and changes in various demographic, economic, and housing variables at the local, provincial, and national levels. As matching 2026 data becomes available, I will replace the 2021 data to provide an up-to-date picture of trends and changes over the past 30 years.
+
+The first set of charts in each section reports the Region's trends versus Ontario's and Canada's to provide insight into how things have changed locally compared to our home province and the nation overall. The second set compares the 1996 (or 2006) and 2021 numbers for the Region and its seven cities/townships to provide a glimpse of changes and differences across the Region. The final set in each section contains maps of one key variable for each year (from 2006 for shelter costs) and for each dissemination/enumeration area in the Region (census tracts and whole townships for 1996 income). These maps provide detailed pictures of how each variable differs across "neighbourhoods" and time. 
+
+All charts are interactive, so hovering over or tapping any line, point, or map area shows a box with details of the underlying data.
+
+See [Key terms](#key-terms) for definitions.
+
+This legend applies to all charts on this page that compare the Region to Ontario and Canada.
+
+```{r}
+#| label: page-legend
+#| output: asis
+
+# One key for the page, in place of a legend or line labels on each chart:
+# every trend chart draws the same three places in the same three colours.
+# The colours come from ct_colours, so the key cannot drift from the charts.
+# prismatic turns an R colour name such as "dodgerblue4", which a browser does
+# not know, into its hex code.
+legend_key <- function(place, colour) {
+  str_glue(
+    '<span style="display: inline-flex; align-items: center; gap: 0.45em; margin-right: 1.5em;">',
+    '<span style="display: inline-block; width: 1.8em; height: 3px; background: {as.character(prismatic::color(colour))};"></span>',
+    '{place}</span>'
+  )
+}
+
+cat(
+  '<div class="ct-legend" style="margin: 0.5em 0 1.5em;">',
+  '<p style="margin-bottom: 0.25em;">',
+  # the Region first, as on the charts
+  str_flatten(map2_chr(rev(names(ct_colours)), rev(ct_colours), legend_key)),
+  '</p>',
+  '</div>',
+  sep = ""
+)
+```
+
+## Population
+
+### Region vs Ontario and Canada
+
+::: panel-tabset
+#### Population
+
+```{r}
+#| label: population
+
+# Each place's population at each census as a line, one panel per place,
+# Region first, in the place's line colour. The panels have their own y axes,
+# since the Region is a few hundred thousand people and Canada tens of
+# millions; each panel's heading names its scale, so the axis numbers stay
+# short (cwr-charts rule 1c). The populations are divided by that scale here,
+# so the axis needs no per-panel labeller. Population is a full count (short
+# form), so counts are fine to chart. (Alternative: one shared axis, which
+# would flatten the Region to a sliver.)
+#
+# Lines, not bars (Greg, 2026-11-12): the years are a number on the x axis,
+# so the ten years from 1996 to 2006 take twice the room of the five from
+# 2016 to 2021, and a slope reads as growth per year. Each axis is cut
+# (Greg, 2026-11-12): the Region's starts at 300 thousand, Ontario's at 7.5
+# million and Canada's at 21 million, with a zig-zag below, so the lines use
+# the panel's height. Gridlines are every 100 thousand, 2.5 million and 7
+# million. Every panel's four gridlines keep the same proportions (Greg,
+# 2026-11-13): the top one is 1.2 times the next, 1.5 times the one after
+# and twice the lowest (600, 500, 400, 300; 15, 12.5, 10, 7.5; 42, 35, 28,
+# 21), so a slope means the same rate of growth in every panel.
+# (Alternative: axes from zero, as the bars had, which showed each
+# population's size but left half of each panel empty.)
+population_scales <- tibble(
+  geo = c(cwr_region, "Ontario", "Canada"),
+  divisor = c(1e3, 1e6, 1e6),
+  heading = c(str_glue("{cwr_region}, thousands"), "Ontario, millions", "Canada, millions")
+)
+
+plot_data <- ct_places("population") |>
+  mutate(geo = as.character(geo)) |>
+  left_join(population_scales, by = "geo") |>
+  mutate(
+    population = y,
+    y = y / divisor,
+    # panels in the order Region, Ontario, Canada
+    heading = factor(heading, levels = pull(population_scales, heading)),
+    # What the hover shows: the place, the census and the full count; each
+    # point's id is shared by its two hover layers below
+    hover_id = str_c(geo, "-", x),
+    tooltip = str_glue("<b>{geo}</b><br>Census {x}<br>{whole(population)}")
+  )
+
+# Drawn as ct_line() draws the page's other trend charts - the same line,
+# dots and hover layers - with a panel per place added before
+# cwr_right_axis(), which measures the axis when it is added (cwr-charts
+# rule 6a)
+p <- ggplot(plot_data, aes(x = x, y = y, colour = geo)) +
+  geom_line(linewidth = 0.8) +
+  # A dot for each census
+  geom_point(size = 1.8) +
+  # The hover layers (cwr-charts rule 3c): small invisible dots that appear on
+  # hover, under large invisible squares that carry the tooltip
+  geom_point_interactive(aes(data_id = hover_id), size = 2.5, alpha = 0) +
+  geom_point_interactive(aes(tooltip = tooltip, data_id = hover_id), shape = 15, size = 7, alpha = 0) +
+  scale_x_continuous(
+    # A tick for each census year and no minor ticks: ggplot's default would
+    # put them between censuses, where there is no figure (cwr-charts rule 4b)
+    breaks = sort(unique(pull(plot_data, x))),
+    # Years in the Economist's style on the desktop too (1996, 2006, 16, 21):
+    # in a third of the page, 2016 and 2021 in full run into each other. The
+    # phone gets the same from cwr_figure() / cwr_interactive().
+    labels = cwr_year_labels,
+    minor_breaks = NULL,
+    expand = expansion(mult = c(0.06, 0))
+  ) +
+  # Each panel's gridline step. With free scales, ggplot2 asks the breaks
+  # function once per panel, passing that panel's limits; the panel is known
+  # by its top - the Region's is in the hundreds (thousands of people),
+  # Canada's above 20 (millions), Ontario's below. Breaks beyond a panel's
+  # limits are dropped by ggplot2 itself. The labels keep a decimal only
+  # where one is needed: 7.5, 10, 12.5.
+  scale_y_continuous(
+    position = "right",
+    breaks = \(limits) {
+      step <- case_when(limits[2] > 100 ~ 100, limits[2] > 20 ~ 7, .default = 2.5)
+      seq(0, limits[2] + step, by = step)
+    },
+    labels = label_number(accuracy = 0.1, drop0trailing = TRUE),
+    expand = expansion(mult = c(0, 0.05))
+  ) +
+  # Each panel's lowest gridline, set by an invisible point there: 300
+  # thousand, 7.5 million and 21 million. Each panel then has four gridlines
+  # over the same span of seven half-steps, so the gridlines line up across
+  # the three panels (Greg, 2026-11-12). cwr_right_axis() sees no panel
+  # reaching zero, so it cuts each axis on its own, with its floor half a step
+  # below that gridline to leave room for the zig-zag (cwr-charts rule 6a)
+  geom_blank(
+    data = tibble(
+      heading = factor(pull(population_scales, heading), levels = pull(population_scales, heading)),
+      y = c(300, 7.5, 21)
+    ),
+    aes(y = y), inherit.aes = FALSE
+  ) +
+  # The same blue, silver and red as the other lines and the page's key
+  scale_colour_manual(values = ct_colours, guide = "none") +
+  guides(x = guide_axis(minor.ticks = FALSE)) +
+  # Each panel its own y axis (the scale in its heading); one row of three
+  facet_wrap(vars(heading), nrow = 1, scales = "free_y") +
+  theme(panel.spacing.x = unit(1.4, "lines")) +
+  # Right-axis numbers above their gridlines in each panel, and each panel's
+  # zig-zag and baseline (cwr-charts rules 6, 6a, 6d); after the scales and
+  # the facets
+  cwr_right_axis() +
+  labs(
+    title = "Population at each census",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)")
+    )
+  )
+
+# The alt text's figures, worked out from the data: each place's first and
+# latest population
+alt_places <- plot_data |>
+  arrange(heading, x) |>
+  summarise(
+    words = str_glue(
+      "{if_else(first(geo) == cwr_region, 'Waterloo Region', first(geo))} ",
+      "{whole(first(population))} in {first(x)} and {whole(last(population))} in {last(x)}"
+    ),
+    .by = heading
+  ) |>
+  pull(words) |>
+  str_flatten_comma(", and ")
+
+cwr_interactive(
+  p, "fig-population",
+  alt = str_glue(
+    "Three panels of lines, with a dot for each census, showing the population of ",
+    "Waterloo Region (in thousands), Ontario and Canada (in millions), each panel on its own scale, cut above zero:",
+    "{alt_places}. Hovering over a dot shows its place, census year and population."
+  ),
+  height = 5, phone_height = 9,
+  # Three panels side by side do not fit across a phone (their headings and
+  # years run together), so the phone stacks them, each with its own years.
+  # Adding a facet replaces the one above.
+  phone = list(facet_wrap(vars(heading), ncol = 1, scales = "free_y", axes = "all_x"))
+)
+```
+
+#### Growth since `r first_year`
+
+```{r}
+#| label: population-index
+
+# Each place's population as an index, its first census = 100, so places of
+# very different sizes share one axis
+plot_data <- ct_places("population") |>
+  arrange(geo, x) |>
+  mutate(y = round(y / first(y) * 100, 1), .by = geo)
+
+p <- ct_line(plot_data, index = 100, tip = one_decimal) +
+  labs(
+    title = str_glue("Population, {first_year} = 100"),
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = str_glue("Indexed each place's population to {first_year}.")
+    )
+  )
+
+cwr_interactive(
+  p, "fig-population-index",
+  alt = ct_line_alt(plot_data, str_glue("population as an index ({first_year} = 100)"), one_decimal),
+  height = 5, phone_height = 4.5
+)
+```
+:::
+
+### Cities and townships
+
+```{r}
+#| label: population-districts
+
+# The districts alone: the Region, more than twice the largest district,
+# would squeeze them all to the left
+plot_data <- ct_districts("population", include_region = FALSE)
+
+# The axis is in thousands, so its numbers stay short on a phone
+p <- ct_dumbbell(plot_data, x_labels = label_number(scale = 1e-3),
+                 x_breaks = breaks_width(25000), tip = whole, growth = TRUE) +
+  labs(
+    title = "Population, thousands",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each district's growth between the two censuses shown."
+    )
+  )
+
+cwr_interactive(
+  p, "fig-population-districts",
+  alt = ct_dumbbell_alt(plot_data, "the population of each district", whole, growth = TRUE),
+  height = 4.5, phone_height = 4.5, phone_gap = 2,
+  # Every 25,000 is too crowded across a phone: there the axis steps by
+  # 50,000, its other settings as in ct_dumbbell()
+  phone = list(scale_x_continuous(labels = label_number(scale = 1e-3),
+                                  breaks = breaks_width(50000),
+                                  expand = expansion(mult = c(0.02, 0.03)),
+                                  position = "top"))
+)
+```
+
+### Dissemination/Enumeration areas
+
+::: panel-tabset
+```{r}
+#| label: population-maps
+#| output: asis
+
+density_classes <- ct_classes(c(5, 15, 30, 50), label_number(accuracy = 1))
+map_years <- ct_map_years("people_per_hectare")
+
+# Each tab's caption, written out census by census so one tab's notes can be
+# edited or deleted on their own (cwr-charts rule 1d). A new census needs an
+# entry of its own here: ct_map() stops and says so until it has one.
+tab_captions <- list(
+  `2021` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2021 (through CensusMapper)",
+                "2021 Census boundary files"),
+    credit = "Calculated each area's people per hectare from its population and land area."
+  ),
+  `2016` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2016 (through CensusMapper)",
+                "2016 Census boundary files"),
+    credit = "Calculated each area's people per hectare from its population and land area."
+  ),
+  `2006` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2006 (through CensusMapper)",
+                "2006 Census boundary files"),
+    credit = "Calculated each area's people per hectare from its population and land area."
+  ),
+  `1996` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 1996 (through CensusMapper)",
+                "1996 Census boundary files"),
+    credit = "Calculated each area's people per hectare from its population and land area."
+  )
+)
+
+maps <- map(map_years, \(census_year) ct_map(
+  "people_per_hectare", census_year, density_classes,
+  value_words = \(value, numerator, denominator) str_glue(
+    "{one_decimal(value)} people per hectare<br>{whole(numerator)} people on {one_decimal(denominator)} ha"
+  ),
+  # Named for the kind of area drawn, with its census: each census has its own
+  # (Greg, 2026-11-12), so the title changes from tab to tab
+  title = str_glue("Population density by {census_year} {kind}",
+                   kind = ct_area_kind("people_per_hectare", census_year)),
+  key_title = "People per hectare",
+  caption = tab_captions[[as.character(census_year)]],
+  alt = str_glue(
+    "Street map of Waterloo Region that can be dragged and zoomed, with its {census_year} {kind}s shaded by ",
+    "census figures for people per hectare, in five classes from under 5 to 50 or more.",
+    kind = ct_area_kind("people_per_hectare", census_year)
+  )
+))
+
+ct_map_tabs(maps, map_years, "population-map")
+```
+:::
+
+## Age
+
+### Region vs Ontario and Canada
+
+::: panel-tabset
+#### Under 15
+
+```{r}
+#| label: age-0-14
+
+plot_data <- ct_places("age_0_14")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of population aged 0 to 14, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts."
+    )
+  )
+
+cwr_interactive(
+  p, "fig-age-0-14",
+  alt = ct_line_alt(plot_data, "the share of people aged 0 to 14", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### 15 to 64
+
+```{r}
+#| label: age-15-64
+
+plot_data <- ct_places("age_15_64")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of population aged 15 to 64, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts."
+    )
+  )
+
+cwr_interactive(
+  p, "fig-age-15-64",
+  alt = ct_line_alt(plot_data, "the share of people aged 15 to 64", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### 65 and over
+
+```{r}
+#| label: age-65-plus
+
+plot_data <- ct_places("age_65_plus")
+
+# The gridlines fall every 2.5 points, so the axis shows one decimal (whole
+# numbers labelled 12.5 as "12")
+p <- ct_line(plot_data, y_labels = label_number(accuracy = 0.1)) +
+  labs(
+    title = "Share of population aged 65 and over, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts."
+    )
+  )
+
+cwr_interactive(
+  p, "fig-age-65-plus",
+  alt = ct_line_alt(plot_data, "the share of people aged 65 and over", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Median age
+
+```{r}
+#| label: median-age
+
+# Statistics Canada's own median age wherever the dataset has it
+# (median_age_published: 2021 among the censuses shown), and elsewhere the
+# dataset's estimate from each place's five-year age groups
+# (datasets/census-profile/R/02_clean_data.R says how; for 2021 the estimates
+# came within 0.2 years of the published medians). Published first, Greg
+# 2026-11-12. `estimated` marks the points that are estimates, for the note
+# and the credit, which name their years from the data.
+plot_data <- ct_places("median_age") |>
+  left_join(ct_places("median_age_published") |> select(geo, x, published = y),
+            join_by(geo, x)) |>
+  mutate(estimated = is.na(published), y = coalesce(published, y))
+estimated_years <- plot_data |> filter(estimated) |> pull(x) |> unique() |> sort()
+published_years <- plot_data |> filter(!estimated) |> pull(x) |> unique() |> sort()
+
+p <- ct_line(plot_data, tip = one_decimal) +
+  labs(
+    title = "Median age^1^",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = str_glue(
+        "Estimated each place's median age for {years} from its population in five-year age groups.",
+        years = str_flatten_comma(estimated_years, " and ")
+      ),
+      notes = str_glue(
+        "{estimated} estimated from the number of people in each five-year age group; {published} as published",
+        estimated = str_flatten_comma(estimated_years, " and "),
+        published = str_flatten_comma(published_years, " and ")
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-median-age",
+  alt = ct_line_alt(plot_data, "the median age", one_decimal),
+  height = 5, phone_height = 4.5
+)
+```
+:::
+
+### Region vs cities and townships
+
+::: panel-tabset
+#### Under 15
+
+```{r}
+#| label: age-0-14-districts
+
+# One tab per trend tab above, each comparing the first census with the latest
+# (Greg, 2026-11-14), the Median age dumbbell last
+plot_data <- ct_districts("age_0_14")
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of population aged 0 to 14, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts."
+    )
+  )
+
+cwr_interactive(
+  p, "fig-age-0-14-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people aged 0 to 14 in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### 15 to 64
+
+```{r}
+#| label: age-15-64-districts
+
+plot_data <- ct_districts("age_15_64")
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of population aged 15 to 64, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts."
+    )
+  )
+
+cwr_interactive(
+  p, "fig-age-15-64-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people aged 15 to 64 in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### 65 and over
+
+```{r}
+#| label: age-65-plus-districts
+
+plot_data <- ct_districts("age_65_plus")
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of population aged 65 and over, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts."
+    )
+  )
+
+cwr_interactive(
+  p, "fig-age-65-plus-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people aged 65 and over in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Median age
+
+```{r}
+#| label: age-districts
+
+# Published medians first, estimates elsewhere, as in the Median age tab
+plot_data <- ct_districts("median_age") |>
+  left_join(ct_districts("median_age_published") |> select(place, year, published = value),
+            join_by(place, year)) |>
+  mutate(estimated = is.na(published), value = coalesce(published, value))
+# The two censuses drawn, and which of them are estimates
+drawn <- plot_data |> filter(year %in% range(year))
+estimated_years <- drawn |> filter(estimated) |> pull(year) |> unique() |> sort()
+published_years <- drawn |> filter(!estimated) |> pull(year) |> unique() |> sort()
+
+p <- ct_dumbbell(plot_data, tip = one_decimal) +
+  labs(
+    title = "Median age^1^",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = str_glue(
+        "Estimated each place's median age for {years} from its population in five-year age groups.",
+        years = str_flatten_comma(estimated_years, " and ")
+      ),
+      notes = str_glue(
+        "{estimated} estimated from the number of people in each five-year age group; {published} as published",
+        estimated = str_flatten_comma(estimated_years, " and "),
+        published = str_flatten_comma(published_years, " and ")
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-age-districts",
+  alt = ct_dumbbell_alt(plot_data, "the median age in each district and the Region", one_decimal),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+:::
+
+### Dissemination/Enumeration areas
+
+::: panel-tabset
+```{r}
+#| label: age-maps
+#| output: asis
+
+age_classes <- ct_classes(c(30, 35, 40, 45), label_number(accuracy = 1))
+map_years <- ct_map_years("median_age")
+
+# Each tab's caption, written out census by census so one tab's notes can be
+# edited or deleted on their own (cwr-charts rule 1d). A new census needs an
+# entry of its own here: ct_map() stops and says so until it has one.
+tab_captions <- list(
+  `2021` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2021 (through CensusMapper)",
+                "2021 Census boundary files"),
+    credit = "Estimated each area's median age from its population in five-year age groups.",
+    notes = "Estimated from the number of people in each five-year age group"
+  ),
+  `2016` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2016 (through CensusMapper)",
+                "2016 Census boundary files"),
+    credit = "Estimated each area's median age from its population in five-year age groups.",
+    notes = "Estimated from the number of people in each five-year age group"
+  ),
+  `2006` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2006 (through CensusMapper)",
+                "2006 Census boundary files"),
+    credit = "Estimated each area's median age from its population in five-year age groups.",
+    notes = "Estimated from the number of people in each five-year age group"
+  ),
+  `1996` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 1996 (through CensusMapper)",
+                "1996 Census boundary files"),
+    credit = "Estimated each area's median age from its population in five-year age groups.",
+    notes = "Estimated from the number of people in each five-year age group"
+  )
+)
+
+maps <- map(map_years, \(census_year) ct_map(
+  "median_age", census_year, age_classes,
+  value_words = \(value, numerator, denominator) str_glue(
+    "Median age {one_decimal(value)} (estimated)<br>{whole(denominator)} people"
+  ),
+  # cwr_leaflet() writes the title as HTML, so the note's key is <sup>, not ^1^
+  # Named for the kind of area drawn, with its census: each census has its own
+  # (Greg, 2026-11-12), so the title changes from tab to tab
+  title = str_glue("Median age<sup>1</sup> by {census_year} {kind}",
+                   kind = ct_area_kind("median_age", census_year)),
+  key_title = "Median age",
+  caption = tab_captions[[as.character(census_year)]],
+  alt = str_glue(
+    "Street map of Waterloo Region that can be dragged and zoomed, with its {census_year} {kind}s shaded by ",
+    "census figures for their estimated median age, in five classes from ",
+    "under 30 to 45 or more.",
+    kind = ct_area_kind("median_age", census_year)
+  )
+))
+
+ct_map_tabs(maps, map_years, "age-map")
+```
+:::
+
+## Households
+
+### Region vs Ontario and Canada
+
+::: panel-tabset
+#### Living alone
+
+```{r}
+#| label: one-person-households
+
+plot_data <- ct_places("one_person_households")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of households with one occupant^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "The 1996 figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error; the 2006, 2016 and 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-one-person-households",
+  alt = ct_line_alt(plot_data, "the share of households with one occupant", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Household size
+
+```{r}
+#| label: household-size
+
+# Worked out to two decimals in the dataset, from people in private
+# households and the number of households: at the one decimal Statistics
+# Canada publishes, Ontario and the Region are equal in every census shown,
+# and Ontario's line was hidden under the Region's.
+plot_data <- ct_places("avg_household_size")
+
+p <- ct_line(plot_data, y_labels = label_number(accuracy = 0.1), tip = two_decimals) +
+  labs(
+    title = "Average number of people per household^1^",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's average from its people in private households and its number of households.",
+      notes = c(
+        "The 1996 figures are sample estimates with no published confidence intervals, so figures close together may differ only by sampling error; the 2006, 2016 and 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-household-size",
+  alt = ct_line_alt(plot_data, "the average number of people per household", two_decimals),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Couples without children
+
+```{r}
+#| label: couples-no-children
+
+# A share of census families (couples, with or without children, and
+# one-parent families), not of households: before 2011 the census did not
+# split households of couples by whether they had children (Greg chose this,
+# 2026-11-10).
+plot_data <- ct_places("couples_no_children")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of census families that are couples without children at home^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "The 1996 and 2006 figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error; the 2016 and 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-couples-no-children",
+  alt = ct_line_alt(plot_data, "the share of census families that are couples without children at home", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+:::
+
+### Region vs cities and townships
+
+::: panel-tabset
+#### Living alone
+
+```{r}
+#| label: one-person-households-districts
+
+plot_data <- ct_districts("one_person_households")
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of households with one occupant^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "The 1996 figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error; the 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-one-person-households-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of households with one occupant in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Household size
+
+```{r}
+#| label: households-districts
+
+plot_data <- ct_districts("avg_household_size")
+
+# One decimal on the axis: its gridlines are a fraction of a person apart
+p <- ct_dumbbell(plot_data, x_labels = label_number(accuracy = 0.1), tip = two_decimals) +
+  labs(
+    title = "Average number of people per household^1^",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's average from its people in private households and its number of households.",
+      notes = c(
+        "The 1996 figures are sample estimates with no published confidence intervals, so figures close together may differ only by sampling error; the 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-households-districts",
+  alt = ct_dumbbell_alt(plot_data, "the average number of people per household in each district and the Region", two_decimals),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Couples without children
+
+```{r}
+#| label: couples-no-children-districts
+
+plot_data <- ct_districts("couples_no_children")
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of census families that are couples without children at home^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "The 1996 figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error; the 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-couples-no-children-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of census families that are couples without children at home in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+:::
+
+### Dissemination/Enumeration areas
+
+::: panel-tabset
+```{r}
+#| label: households-maps
+#| output: asis
+
+household_classes <- ct_classes(c(2, 2.5, 3, 3.5), label_number(accuracy = 0.1))
+map_years <- ct_map_years("avg_household_size")
+
+# Each tab's caption, written out census by census so one tab's notes can be
+# edited or deleted on their own (cwr-charts rule 1d). A new census needs an
+# entry of its own here: ct_map() stops and says so until it has one.
+# Only 1996's figures are long-form sample estimates, with no published intervals
+tab_captions <- list(
+  `2021` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2021 (through CensusMapper)",
+                "2021 Census boundary files"),
+    credit = "Calculated each area's average from its people in private households and its number of households."
+  ),
+  `2016` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2016 (through CensusMapper)",
+                "2016 Census boundary files"),
+    credit = "Calculated each area's average from its people in private households and its number of households."
+  ),
+  `2006` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2006 (through CensusMapper)",
+                "2006 Census boundary files"),
+    credit = "Calculated each area's average from its people in private households and its number of households."
+  ),
+  `1996` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 1996 (through CensusMapper)",
+                "1996 Census boundary files"),
+    credit = "Calculated each area's average from its people in private households and its number of households.",
+    notes = "No confidence intervals are published for these figures, which are sample estimates; figures close together may differ only by sampling error"
+  )
+)
+
+maps <- map(map_years, \(census_year) ct_map(
+  "avg_household_size", census_year, household_classes,
+  value_words = \(value, numerator, denominator) str_glue(
+    "{two_decimals(value)} people per household<br>{whole(numerator)} people in {whole(denominator)} households"
+  ),
+  # Named for the kind of area drawn, with its census: each census has its own
+  # (Greg, 2026-11-12), so the title changes from tab to tab
+  # The 1996 tab keys its no-intervals note after the measure (rule 1d)
+  title = str_glue("Average number of people per household{if (census_year == 1996) '<sup>1</sup>' else ''} ",
+                   "by {census_year} {kind}",
+                   kind = ct_area_kind("avg_household_size", census_year)),
+  key_title = "People per household",
+  caption = tab_captions[[as.character(census_year)]],
+  alt = str_glue(
+    "Street map of Waterloo Region that can be dragged and zoomed, with its {census_year} {kind}s shaded by ",
+    "census figures for the average number of people per household, in five classes from ",
+    "under 2.0 to 3.5 or more.",
+    kind = ct_area_kind("avg_household_size", census_year)
+  )
+))
+
+ct_map_tabs(maps, map_years, "households-map")
+```
+:::
+
+## Dwellings
+
+### Region vs Ontario and Canada
+
+::: panel-tabset
+#### Unoccupied
+
+```{r}
+#| label: unoccupied-dwellings
+
+# Private dwellings not occupied by usual residents: empty, or lived in only
+# by temporary or foreign residents (Greg, 2026-11-12). Worked out in the
+# dataset as all private dwellings less those occupied by usual residents.
+# The dataset has it from 2006: 2011 on from CensusMapper, 2006 typed in from
+# Statistics Canada's 2006 Census pages (datasets/census-profile,
+# R/dwellings_2006.csv). The 1996 profiles publish only occupied dwellings, so
+# the lines start in 2006.
+plot_data <- ct_places("unoccupied_dwellings")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of private dwellings not occupied by usual residents, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c("2006 Census Community Profiles, catalogue 92-591-XWE",
+                  str_glue("Census of Population, {min(pull(filter(plot_data, x > 2006), x))} to {latest_year} (through CensusMapper)")),
+      credit = "Calculated each place's share from its private dwellings and those occupied by usual residents."
+    )
+  )
+
+cwr_interactive(
+  p, "fig-unoccupied-dwellings",
+  alt = ct_line_alt(plot_data, "the share of private dwellings not occupied by usual residents", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Apartments
+
+```{r}
+#| label: apartments
+
+plot_data <- ct_places("apartments")
+
+# The gridlines fall every 2.5 points, so the axis shows one decimal (whole
+# numbers labelled 27.5 as "28")
+p <- ct_line(plot_data, y_labels = label_number(accuracy = 0.1)) +
+  labs(
+    title = "Share of occupied dwellings that are apartments^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "The 1996 figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error; the 2006, 2016 and 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-apartments",
+  alt = ct_line_alt(plot_data, "the share of occupied dwellings that are apartments", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Single-detached houses
+
+```{r}
+#| label: single-detached
+
+plot_data <- ct_places("single_detached")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of occupied dwellings that are single-detached houses^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "The 1996 figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error; the 2006, 2016 and 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-single-detached",
+  alt = ct_line_alt(plot_data, "the share of occupied dwellings that are single-detached houses", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+:::
+
+### Region vs cities and townships
+
+::: panel-tabset
+#### Unoccupied
+
+```{r}
+#| label: unoccupied-dwellings-districts
+
+# From 2006, as the trend chart: the 1996 profiles publish only occupied
+# dwellings, so this dumbbell compares 2006 with the latest census
+plot_data <- ct_districts("unoccupied_dwellings")
+
+# A gridline every 2 points: scales' own choice, every 2.5, read "2, 5, 8"
+# with whole numbers
+p <- ct_dumbbell(plot_data, x_breaks = breaks_width(2)) +
+  labs(
+    title = "Share of private dwellings not occupied by usual residents, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c("2006 Census Community Profiles, catalogue 92-591-XWE",
+                  str_glue("Census of Population, {latest_year} (through CensusMapper)")),
+      credit = "Calculated each place's share from its private dwellings and those occupied by usual residents."
+    )
+  )
+
+cwr_interactive(
+  p, "fig-unoccupied-dwellings-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of private dwellings not occupied by usual residents in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Apartments
+
+```{r}
+#| label: apartments-districts
+
+plot_data <- ct_districts("apartments")
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of occupied dwellings that are apartments^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "The 1996 figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error; the 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-apartments-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of occupied dwellings that are apartments in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Single-detached houses
+
+```{r}
+#| label: dwellings-districts
+
+plot_data <- ct_districts("single_detached")
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of occupied dwellings that are single-detached houses^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "The 1996 figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error; the 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-dwellings-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of occupied dwellings that are single-detached houses in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+:::
+
+### Dissemination/Enumeration areas
+
+::: panel-tabset
+```{r}
+#| label: dwellings-maps
+#| output: asis
+
+# Single-detached shares run from none to all in the small areas, about evenly
+# spread (half the dissemination areas fall between 36% and 88% in 2021), so
+# five classes of 20 points each
+dwelling_classes <- ct_classes(c(20, 40, 60, 80), label_number(accuracy = 1))
+map_years <- ct_map_years("single_detached")
+
+# Each tab's caption, written out census by census so one tab's notes can be
+# edited or deleted on their own (cwr-charts rule 1d). A new census needs an
+# entry of its own here: ct_map() stops and says so until it has one.
+# Only 1996's figures are long-form sample estimates, with no published intervals
+tab_captions <- list(
+  `2021` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2021 (through CensusMapper)",
+                "2021 Census boundary files"),
+    credit = "Calculated each area's share from the published counts."
+  ),
+  `2016` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2016 (through CensusMapper)",
+                "2016 Census boundary files"),
+    credit = "Calculated each area's share from the published counts."
+  ),
+  `2006` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2006 (through CensusMapper)",
+                "2006 Census boundary files"),
+    credit = "Calculated each area's share from the published counts."
+  ),
+  `1996` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 1996 (through CensusMapper)",
+                "1996 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures, which are sample estimates; shares close together may differ only by sampling error"
+  )
+)
+
+maps <- map(map_years, \(census_year) ct_map(
+  "single_detached", census_year, dwelling_classes,
+  value_words = \(value, numerator, denominator) str_glue(
+    "{percent_1(value)} single-detached houses<br>{whole(numerator)} of {whole(denominator)} occupied dwellings"
+  ),
+  # Named for the kind of area drawn, with its census: each census has its own
+  # (Greg, 2026-11-12), so the title changes from tab to tab
+  # The 1996 tab keys its no-intervals note after the measure (rule 1d)
+  title = str_glue("Share of occupied dwellings that are single-detached houses{if (census_year == 1996) '<sup>1</sup>' else ''} ",
+                   "by {census_year} {kind}, %",
+                   kind = ct_area_kind("single_detached", census_year)),
+  key_title = "Share of occupied dwellings that are single-detached houses, %",
+  caption = tab_captions[[as.character(census_year)]],
+  alt = str_glue(
+    "Street map of Waterloo Region that can be dragged and zoomed, with its {census_year} {kind}s shaded by ",
+    "census figures for the share of occupied dwellings that are single-detached houses, in five ",
+    "classes from under 20% to 80% or more.",
+    kind = ct_area_kind("single_detached", census_year)
+  )
+))
+
+ct_map_tabs(maps, map_years, "dwellings-map")
+```
+:::
+
+## Homeownership
+
+### Region vs Ontario and Canada
+
+::: panel-tabset
+#### Rent
+
+```{r}
+#| label: renter
+
+plot_data <- ct_places("renter")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of households that rent their home^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0232-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        str_glue(
+          "All figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = plot_data |> filter(!is.na(percent_lower)) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = plot_data |> filter(all(is.na(percent_lower)), .by = x) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          widest = plot_data |> filter(!is.na(percent_lower)) |>
+            with(cwr_ci_widest(y, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-renter",
+  alt = ct_line_alt(plot_data, "the share of households that rent their home", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Own
+
+```{r}
+#| label: owner
+
+# Households that own their home (Greg, 2026-11-11). With the renters they
+# make up nearly every household; the rest live in a dwelling provided by a
+# First Nation or band, which none of the districts has.
+plot_data <- ct_places("owner")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of households that own their home^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0232-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        str_glue(
+          "All figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = plot_data |> filter(!is.na(percent_lower)) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = plot_data |> filter(all(is.na(percent_lower)), .by = x) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          widest = plot_data |> filter(!is.na(percent_lower)) |>
+            with(cwr_ci_widest(y, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-owner",
+  alt = ct_line_alt(plot_data, "the share of households that own their home", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+:::
+
+### Region vs cities and townships
+
+::: panel-tabset
+#### Rent
+
+```{r}
+#| label: renter-districts
+
+plot_data <- ct_districts("renter")
+
+# The rows drawn that have a published 95% interval, for the note below
+interval_rows <- census_data |>
+  filter(measure == "renter", level %in% c("district", "region"),
+         year %in% range(pull(plot_data, year)), !is.na(percent_lower))
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of households that rent their home^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0232-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        # The districts' and the Region's intervals, where published (2021)
+        str_glue(
+          "All figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = interval_rows |> pull(year) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = setdiff(range(pull(plot_data, year)), pull(interval_rows, year)) |> str_flatten_comma(" and "),
+          widest = interval_rows |> with(cwr_ci_widest(value, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-renter-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of households that rent their home in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Own
+
+```{r}
+#| label: tenure-districts
+
+# The districts' own shares (Greg, 2026-11-11; this tab showed the renter
+# share until then)
+plot_data <- ct_districts("owner")
+
+# The rows drawn that have a published 95% interval, for the note below
+interval_rows <- census_data |>
+  filter(measure == "owner", level %in% c("district", "region"),
+         year %in% range(pull(plot_data, year)), !is.na(percent_lower))
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of households that own their home^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0232-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        # The districts' and the Region's intervals, where published (2021)
+        str_glue(
+          "All figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = interval_rows |> pull(year) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = setdiff(range(pull(plot_data, year)), pull(interval_rows, year)) |> str_flatten_comma(" and "),
+          widest = interval_rows |> with(cwr_ci_widest(value, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-tenure-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of households that own their home in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+:::
+
+### Dissemination/Enumeration areas
+
+::: panel-tabset
+```{r}
+#| label: tenure-maps
+#| output: asis
+
+# Own shares (Greg, 2026-11-11; the maps showed renters until then). The
+# classes mirror the renter maps' 10, 20, 35 and 50.
+tenure_classes <- ct_classes(c(50, 65, 80, 90), label_number(accuracy = 1))
+map_years <- ct_map_years("owner")
+
+# Each tab's caption, written out census by census so one tab's notes can be
+# edited or deleted on their own (cwr-charts rule 1d). A new census needs an
+# entry of its own here: ct_map() stops and says so until it has one.
+tab_captions <- list(
+  `2021` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2021 (through CensusMapper)",
+                "2021 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures; shares close together may differ only by sampling error"
+  ),
+  `2016` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2016 (through CensusMapper)",
+                "2016 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures; shares close together may differ only by sampling error"
+  ),
+  `2006` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2006 (through CensusMapper)",
+                "2006 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures; shares close together may differ only by sampling error"
+  ),
+  `1996` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 1996 (through CensusMapper)",
+                "1996 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures; shares close together may differ only by sampling error"
+  )
+)
+
+maps <- map(map_years, \(census_year) ct_map(
+  "owner", census_year, tenure_classes,
+  # A long-form share: the share alone, not the weighted counts behind it
+  # (cwr-charts rule 9a)
+  value_words = \(value, numerator, denominator) str_glue("{percent_1(value)} of households own"),
+  # Named for the kind of area drawn, with its census: each census has its own
+  # (Greg, 2026-11-12), so the title changes from tab to tab
+  title = str_glue("Share of households that own their home<sup>1</sup> by {census_year} {kind}, %",
+                   kind = ct_area_kind("owner", census_year)),
+  key_title = "Share of households that own, %",
+  caption = tab_captions[[as.character(census_year)]],
+  alt = str_glue(
+    "Street map of Waterloo Region that can be dragged and zoomed, with its {census_year} {kind}s shaded by ",
+    "census figures for the share of households that own their home, in five classes ",
+    "from under 50% to 90% or more.",
+    kind = ct_area_kind("owner", census_year)
+  )
+))
+
+ct_map_tabs(maps, map_years, "tenure-map")
+```
+:::
+
+## Language
+
+### Region vs Ontario and Canada
+
+::: panel-tabset
+#### Mother tongue
+
+```{r}
+#| label: mother-tongue
+
+plot_data <- ct_places("non_official_mother_tongue")
+
+# The gridlines fall every 2.5 points, so the axis shows one decimal
+p <- ct_line(plot_data, y_labels = label_number(accuracy = 0.1)) +
+  labs(
+    title = "Share of people whose mother tongue is neither English nor French^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "The 1996 and 2006 figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error; the 2016 and 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-mother-tongue",
+  alt = ct_line_alt(plot_data, "the share of people whose mother tongue is neither English nor French", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Home language
+
+```{r}
+#| label: home-language
+
+# The language a person speaks most often at home (Greg, 2026-11-14), counted
+# as the mother tongue is: people who gave one non-official language alone.
+# Someone who speaks English and another language equally often at home gave
+# two answers and is not counted, so this is a floor on how many people
+# speak a language other than English or French most at home. (Alternative:
+# add the multiple answers that include a non-official language, which each
+# census groups differently.)
+plot_data <- ct_places("non_official_home_language")
+
+p <- ct_line(plot_data, y_labels = label_number(accuracy = 0.1)) +
+  labs(
+    title = "Share of people whose language spoken most often at home is neither English nor French^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "The 1996 and 2006 figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error; the 2016 and 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-home-language",
+  alt = ct_line_alt(plot_data, "the share of people whose language spoken most often at home is neither English nor French", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+:::
+
+### Region vs cities and townships
+
+::: panel-tabset
+#### Mother tongue
+
+```{r}
+#| label: language-districts
+
+plot_data <- ct_districts("non_official_mother_tongue")
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of people whose mother tongue is neither English nor French^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "The 1996 figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error; the 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-language-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people whose mother tongue is neither English nor French in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Home language
+
+```{r}
+#| label: home-language-districts
+
+plot_data <- ct_districts("non_official_home_language")
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of people whose language spoken most often at home is neither English nor French^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "The 1996 figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error; the 2021 figures are full counts, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-home-language-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people whose language spoken most often at home is neither English nor French in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+:::
+
+### Dissemination/Enumeration areas
+
+::: panel-tabset
+```{r}
+#| label: language-maps
+#| output: asis
+
+language_classes <- ct_classes(c(10, 15, 20, 30), label_number(accuracy = 1))
+map_years <- ct_map_years("non_official_mother_tongue")
+
+# Each tab's caption, written out census by census so one tab's notes can be
+# edited or deleted on their own (cwr-charts rule 1d). A new census needs an
+# entry of its own here: ct_map() stops and says so until it has one.
+# Figures before 2016 are long-form sample estimates, with no published intervals
+tab_captions <- list(
+  `2021` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2021 (through CensusMapper)",
+                "2021 Census boundary files"),
+    credit = "Calculated each area's share from the published counts."
+  ),
+  `2016` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2016 (through CensusMapper)",
+                "2016 Census boundary files"),
+    credit = "Calculated each area's share from the published counts."
+  ),
+  `2006` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2006 (through CensusMapper)",
+                "2006 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures, which are sample estimates; shares close together may differ only by sampling error"
+  ),
+  `1996` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 1996 (through CensusMapper)",
+                "1996 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures, which are sample estimates; shares close together may differ only by sampling error"
+  )
+)
+
+maps <- map(map_years, \(census_year) ct_map(
+  "non_official_mother_tongue", census_year, language_classes,
+  value_words = \(value, numerator, denominator) str_glue(
+    "{percent_1(value)} mother tongue neither English nor French<br>{whole(numerator)} of {whole(denominator)} people"
+  ),
+  # Named for the kind of area drawn, with its census: each census has its own
+  # (Greg, 2026-11-12), so the title changes from tab to tab
+  # The tabs before 2016 key their no-intervals note after the measure (rule 1d)
+  title = str_glue("Share of people whose mother tongue is neither English nor French{if (census_year < 2016) '<sup>1</sup>' else ''} ",
+                   "by {census_year} {kind}, %",
+                   kind = ct_area_kind("non_official_mother_tongue", census_year)),
+  key_title = "Share whose mother tongue is neither English nor French, %",
+  caption = tab_captions[[as.character(census_year)]],
+  alt = str_glue(
+    "Street map of Waterloo Region that can be dragged and zoomed, with its {census_year} {kind}s shaded by ",
+    "census figures for the share of people whose mother tongue is neither English nor ",
+    "French, in five classes from under 10% to 30% or more.",
+    kind = ct_area_kind("non_official_mother_tongue", census_year)
+  )
+))
+
+ct_map_tabs(maps, map_years, "language-map")
+```
+:::
+
+## Immigration
+
+### Region vs Ontario and Canada
+
+::: panel-tabset
+#### Immigrants
+
+```{r}
+#| label: immigrants
+
+plot_data <- ct_places("immigrants")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of people who are immigrants^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "All figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-immigrants",
+  alt = ct_line_alt(plot_data, "the share of people who are immigrants", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Non-immigrants
+
+```{r}
+#| label: non-immigrants
+
+plot_data <- ct_places("non_immigrants")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of people who are non-immigrants^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "All figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-non-immigrants",
+  alt = ct_line_alt(plot_data, "the share of people who are non-immigrants (Canadian citizens by birth)", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Non-permanent residents
+
+```{r}
+#| label: non-permanent-residents
+
+plot_data <- ct_places("non_permanent_residents")
+
+# The axis taken down to zero: the shares start at about half a percent, too
+# close to zero for a cut axis (a zig-zag) to make sense
+p <- ct_line(plot_data, y_limits = c(0, NA)) +
+  labs(
+    title = "Share of people who are non-permanent residents^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "All figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-non-permanent-residents",
+  alt = ct_line_alt(plot_data, "the share of people who are non-permanent residents (people from another country living in Canada with a work or study permit, or who have claimed refugee status)", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+:::
+
+### Region vs cities and townships
+
+::: panel-tabset
+#### Immigrants
+
+```{r}
+#| label: immigrants-districts
+
+plot_data <- ct_districts("immigrants")
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of people who are immigrants^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "All figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-immigrants-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people who are immigrants in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Non-immigrants
+
+```{r}
+#| label: immigration-districts
+
+plot_data <- ct_districts("non_immigrants")
+
+# A gridline every 5 points (Greg, 2026-11-10). The years go under Waterloo's
+# dots: the top row's (Wellesley) sit at the panel's right edge, where 2021 ran
+# off it (Greg, 2026-11-13)
+p <- ct_dumbbell(plot_data, x_breaks = breaks_width(5), year_row = "Waterloo") +
+  labs(
+    title = "Share of people who are non-immigrants^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "All figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-immigration-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people who are non-immigrants in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Non-permanent residents
+
+```{r}
+#| label: non-permanent-residents-districts
+
+# Shares of a few people in the townships: Wilmot's is 0 in both censuses and
+# North Dumfries's 0 in 1996, published as rounded counts of zero
+plot_data <- ct_districts("non_permanent_residents")
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of people who are non-permanent residents^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+      credit = "Calculated each place's share from the published counts.",
+      notes = c(
+        "All figures are sample estimates with no published confidence intervals, so shares close together may differ only by sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-non-permanent-residents-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people who are non-permanent residents in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+:::
+
+### Dissemination/Enumeration areas
+
+::: panel-tabset
+```{r}
+#| label: immigration-maps
+#| output: asis
+
+# Steps of 6 points, as the immigrant map used, placed so each class holds
+# roughly a fifth of the dissemination areas in every census
+non_immigrant_classes <- ct_classes(c(70, 76, 82, 88), label_number(accuracy = 1))
+map_years <- ct_map_years("non_immigrants")
+
+# Each tab's caption, written out census by census so one tab's notes can be
+# edited or deleted on their own (cwr-charts rule 1d). A new census needs an
+# entry of its own here: ct_map() stops and says so until it has one.
+tab_captions <- list(
+  `2021` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2021 (through CensusMapper)",
+                "2021 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures; shares close together may differ only by sampling error"
+  ),
+  `2016` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2016 (through CensusMapper)",
+                "2016 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures; shares close together may differ only by sampling error"
+  ),
+  `2006` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2006 (through CensusMapper)",
+                "2006 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures; shares close together may differ only by sampling error"
+  ),
+  `1996` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 1996 (through CensusMapper)",
+                "1996 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures; shares close together may differ only by sampling error"
+  )
+)
+
+maps <- map(map_years, \(census_year) ct_map(
+  "non_immigrants", census_year, non_immigrant_classes,
+  # A long-form share: the share alone (cwr-charts rule 9a)
+  value_words = \(value, numerator, denominator) str_glue("{percent_1(value)} non-immigrants"),
+  # Named for the kind of area drawn, with its census: each census has its own
+  # (Greg, 2026-11-12), so the title changes from tab to tab
+  title = str_glue("Share of people who are non-immigrants<sup>1</sup> by {census_year} {kind}, %",
+                   kind = ct_area_kind("non_immigrants", census_year)),
+  key_title = "Share who are non-immigrants, %",
+  caption = tab_captions[[as.character(census_year)]],
+  alt = str_glue(
+    "Street map of Waterloo Region that can be dragged and zoomed, with its {census_year} {kind}s shaded by ",
+    "census figures for the share of people who are non-immigrants, in five classes from ",
+    "under 70% to 88% or more.",
+    kind = ct_area_kind("non_immigrants", census_year)
+  )
+))
+
+ct_map_tabs(maps, map_years, "immigration-map")
+```
+:::
+
+## Income
+
+### Region vs Ontario and Canada
+
+::: panel-tabset
+#### Median income
+
+```{r}
+#| label: income
+
+plot_data <- ct_places("median_household_income_constant")
+
+# The axis is in thousands of dollars, so its numbers clear the ends of the
+# lines, with a gridline every $10,000. (A $25,000 step, tried first, needed
+# gridlines at 50 and 100 around data of 64 to 92 thousand, and so left a
+# step's empty room under the lowest point - Greg, 2026-11-10.)
+p <- ct_line(plot_data, y_labels = label_number(scale = 1e-3), y_breaks = breaks_width(10000),
+             tip = dollars) +
+  labs(
+    title = str_glue("Median household income^1^, thousands of {base_year} dollars"),
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 18-10-0004-01"),
+      credit = str_glue("Restated each median in {base_year} dollars with Ontario's consumer price index."),
+      # The title names the dollars, so no prices note (Greg, 2026-11-12); the
+      # no-intervals note goes at the end of the chart's other note (rule 1d)
+      notes = c(
+        "Each census reports income for the year before the census year; the 1996 and 2006 medians are sample estimates with no published confidence intervals, so medians close together may differ only by sampling error; the 2016 and 2021 medians are from tax records for every household, with no sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-income",
+  alt = ct_line_alt(plot_data, str_glue("median household income in {base_year} dollars"), dollars),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Growth since `r first_year`
+
+```{r}
+#| label: income-index
+
+# Each place's median household income in constant dollars as an index, its
+# first census = 100 (Greg, 2026-11-10), as the population index above.
+# Indexing the constant-dollar medians shows growth after inflation; the
+# base is the earliest census with a median for every place.
+plot_data <- ct_places("median_household_income_constant") |>
+  arrange(geo, x) |>
+  mutate(y = round(y / first(y) * 100, 1), .by = geo)
+income_base <- plot_data |> pull(x) |> min()
+
+p <- ct_line(plot_data, index = 100, tip = one_decimal) +
+  labs(
+    title = str_glue("Median household income^1^, {income_base} = 100"),
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 18-10-0004-01"),
+      credit = str_glue(
+        "Restated each median in {base_year} dollars with Ontario's consumer price index. ",
+        "Indexed each place's median to {income_base}."
+      ),
+      # One note (Greg, 2026-11-12): the no-intervals note goes at the end of
+      # the chart's other note (rule 1d). Unlike the other income charts, this
+      # title does not name the dollars, so the note still says the medians
+      # are in constant prices.
+      notes = c(
+        str_glue("Each census reports income for the year before the census year, here in {base_year} prices; the 1996 and 2006 medians are sample estimates with no published confidence intervals, so medians close together may differ only by sampling error; the 2016 and 2021 medians are from tax records for every household, with no sampling error")
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-income-index",
+  alt = ct_line_alt(plot_data, str_glue("median household income in {base_year} dollars as an index ({income_base} = 100)"), one_decimal),
+  height = 5, phone_height = 4.5
+)
+```
+:::
+
+### Region vs cities and townships
+
+```{r}
+#| label: income-districts
+
+plot_data <- ct_districts("median_household_income_constant")
+
+p <- ct_dumbbell(plot_data, x_labels = label_number(scale = 1e-3), tip = dollars, growth = TRUE) +
+  labs(
+    title = str_glue("Median household income^1^, thousands of {base_year} dollars"),
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 18-10-0004-01"),
+      credit = str_glue(
+        "Restated each median in {base_year} dollars with Ontario's consumer price index. ",
+        "Calculated each place's growth between the two censuses shown."
+      ),
+      # The title names the dollars, so no prices note (Greg, 2026-11-12); the
+      # no-intervals note goes at the end of the chart's other note (rule 1d)
+      notes = c(
+        "Each census reports income for the year before the census year; the 1996 medians are sample estimates with no published confidence intervals, so medians close together may differ only by sampling error; the 2021 medians are from tax records for every household, with no sampling error"
+      )
+    )
+  )
+
+# A little taller than the other dumbbells: with eight rows, the first growth
+# label needs the room to clear the years under the top row
+cwr_interactive(
+  p, "fig-income-districts",
+  alt = ct_dumbbell_alt(plot_data, str_glue("median household income in {base_year} dollars in each district and the Region"), dollars, growth = TRUE),
+  height = 5.2, phone_height = 4.8, phone_gap = 2
+)
+```
+
+### Dissemination/Enumeration areas
+
+::: panel-tabset
+```{r}
+#| label: income-maps
+#| output: asis
+
+income_classes <- ct_classes(c(60000, 80000, 100000, 120000), label_dollar(scale = 1e-3, suffix = "k"))
+map_years <- ct_map_years("median_household_income_constant")
+
+# Each tab's caption, written out census by census so one tab's notes can be
+# edited or deleted on their own (cwr-charts rule 1d). A new census needs an
+# entry of its own here: ct_map() stops and says so until it has one.
+# The title names the dollars, so no prices note (Greg, 2026-11-12). Medians
+# before 2016 are long-form sample estimates, so those tabs add the
+# no-intervals note at the end of note 1; from 2016 they come from tax
+# records for every household, with no sampling error. 1996 has no median
+# for its smallest areas, so its map is drawn by census tract and whole
+# district, and note 2 names them.
+tab_captions <- list(
+  `2021` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2021 (through CensusMapper)",
+                "2021 Census boundary files",
+                "Table 18-10-0004-01"),
+    credit = str_glue("Restated each median in {base_year} dollars with Ontario's consumer price index."),
+    notes = "Each census reports income for the year before the census year"
+  ),
+  `2016` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2016 (through CensusMapper)",
+                "2016 Census boundary files",
+                "Table 18-10-0004-01"),
+    credit = str_glue("Restated each median in {base_year} dollars with Ontario's consumer price index."),
+    notes = "Each census reports income for the year before the census year"
+  ),
+  `2006` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2006 (through CensusMapper)",
+                "2006 Census boundary files",
+                "Table 18-10-0004-01"),
+    credit = str_glue("Restated each median in {base_year} dollars with Ontario's consumer price index."),
+    notes = "Each census reports income for the year before the census year; no confidence intervals are published for these medians, which are sample estimates; medians close together may differ only by sampling error"
+  ),
+  `1996` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 1996 (through CensusMapper)",
+                "1996 Census boundary files",
+                "Table 18-10-0004-01"),
+    credit = str_glue("Restated each median in {base_year} dollars with Ontario's consumer price index."),
+    notes = c(
+      "Each census reports income for the year before the census year; no confidence intervals are published for these medians, which are sample estimates; medians close together may differ only by sampling error",
+      str_glue("Small areas are 1996 {areas}, as no 1996 median is available for smaller areas",
+               areas = ct_area_words("median_household_income_constant", 1996))
+    )
+  )
+)
+
+maps <- map(map_years, \(census_year) ct_map(
+  "median_household_income_constant", census_year, income_classes,
+  value_words = \(value, numerator, denominator) str_glue("Median household income {dollars(value)}"),
+  # Named for the kind of area drawn, with its census: each census has its own
+  # (Greg, 2026-11-12), so the title changes from tab to tab. A census whose
+  # smallest areas have no median (1996) is drawn by census tract, with the
+  # districts that had none whole: "small area", keyed to a note naming them.
+  title = str_glue("Median household income<sup>1</sup> by {census_year} {kind}",
+                   "{if (kind == 'small area') '<sup>2</sup>' else ''}, {base_year} dollars",
+                   kind = ct_area_kind("median_household_income_constant", census_year)),
+  key_title = str_glue("Median household income, {base_year} dollars"),
+  caption = tab_captions[[as.character(census_year)]],
+  alt = str_glue(
+    "Street map of Waterloo Region that can be dragged and zoomed, with its {census_year} {areas} ",
+    "shaded by census figures for median household income in {base_year} dollars, in five classes ",
+    "from under $60,000 to $120,000 or more.",
+    areas = ct_area_words("median_household_income_constant", census_year, short_names = FALSE)
+  )
+))
+
+ct_map_tabs(maps, map_years, "income-map")
+```
+:::
+
+## Educational attainment
+
+### Region vs Ontario and Canada
+
+::: panel-tabset
+#### No credential
+
+```{r}
+#| label: no-credential
+
+# The four tabs before University start in 2006 (Greg, 2026-11-11): from
+# 2006 the census asks for the highest certificate, diploma or degree, but
+# 1996 counted the highest level of schooling, whose groups do not match
+# these (someone with a high school diploma and some college but no college
+# certificate was counted under college). The dataset has no figure before
+# 2006 for them, so the lines start there on their own.
+plot_data <- ct_places("no_credential_15_plus")
+
+# The gridlines fall every 2.5 points, so the axis shows one decimal (whole
+# numbers labelled 17.5 as "18")
+p <- ct_line(plot_data, y_labels = label_number(accuracy = 0.1)) +
+  labs(
+    title = "Share of people aged 15 and over with no certificate, diploma or degree^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {min(pull(plot_data, x))} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0400-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      # One note, keyed after the measure: the no-intervals note goes at the
+      # end of the chart's other note (rule 1d; Greg, 2026-11-12)
+      notes = c(
+        str_glue(
+          "Starts in 2006: earlier censuses counted the highest level of schooling, not the highest certificate, diploma or degree; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = plot_data |> filter(!is.na(percent_lower)) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = plot_data |> filter(all(is.na(percent_lower)), .by = x) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          widest = plot_data |> filter(!is.na(percent_lower)) |>
+            with(cwr_ci_widest(y, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-no-credential",
+  alt = ct_line_alt(plot_data, "the share of people aged 15 and over with no certificate, diploma or degree", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### High school
+
+```{r}
+#| label: high-school
+
+plot_data <- ct_places("high_school_15_plus")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of people aged 15 and over whose highest credential is a high school diploma or equivalency certificate^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {min(pull(plot_data, x))} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0400-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      # One note, keyed after the measure: the no-intervals note goes at the
+      # end of the chart's other note (rule 1d; Greg, 2026-11-12)
+      notes = c(
+        str_glue(
+          "Starts in 2006: earlier censuses counted the highest level of schooling, not the highest certificate, diploma or degree; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = plot_data |> filter(!is.na(percent_lower)) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = plot_data |> filter(all(is.na(percent_lower)), .by = x) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          widest = plot_data |> filter(!is.na(percent_lower)) |>
+            with(cwr_ci_widest(y, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-high-school",
+  alt = ct_line_alt(plot_data, "the share of people aged 15 and over whose highest credential is a high school diploma or equivalency certificate", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Apprenticeship
+
+```{r}
+#| label: trades
+
+# Apprenticeship and other trades certificates together (Greg, 2026-11-11):
+# the census counts apprenticeship certificates on their own only from
+# 2016, so the wider group keeps 2006 on the line. (Alternative:
+# apprenticeship certificates alone, 2016 and 2021 only.)
+plot_data <- ct_places("trades_15_plus")
+
+p <- ct_line(plot_data, y_labels = label_number(accuracy = 0.1)) +
+  labs(
+    title = "Share of people aged 15 and over whose highest credential is an apprenticeship or trades certificate or diploma^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {min(pull(plot_data, x))} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0400-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      # One note, keyed after the measure: the no-intervals note goes at the
+      # end of the chart's other note (rule 1d; Greg, 2026-11-12)
+      notes = c(
+        str_glue(
+          "Starts in 2006: earlier censuses counted the highest level of schooling, not the highest certificate, diploma or degree; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = plot_data |> filter(!is.na(percent_lower)) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = plot_data |> filter(all(is.na(percent_lower)), .by = x) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          widest = plot_data |> filter(!is.na(percent_lower)) |>
+            with(cwr_ci_widest(y, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-trades",
+  alt = ct_line_alt(plot_data, "the share of people aged 15 and over whose highest credential is an apprenticeship or trades certificate or diploma", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### College
+
+```{r}
+#| label: college
+
+plot_data <- ct_places("college_15_plus")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of people aged 15 and over whose highest credential is a college, CEGEP or other non-university certificate or diploma^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {min(pull(plot_data, x))} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0400-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      # One note, keyed after the measure: the no-intervals note goes at the
+      # end of the chart's other note (rule 1d; Greg, 2026-11-12)
+      notes = c(
+        str_glue(
+          "Starts in 2006: earlier censuses counted the highest level of schooling, not the highest certificate, diploma or degree; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = plot_data |> filter(!is.na(percent_lower)) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = plot_data |> filter(all(is.na(percent_lower)), .by = x) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          widest = plot_data |> filter(!is.na(percent_lower)) |>
+            with(cwr_ci_widest(y, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-college",
+  alt = ct_line_alt(plot_data, "the share of people aged 15 and over whose highest credential is a college, CEGEP or other non-university certificate or diploma", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### University
+
+```{r}
+#| label: degree
+
+plot_data <- ct_places("degree_15_plus")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of people aged 15 and over with a university degree^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0400-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        str_glue(
+          "All figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = plot_data |> filter(!is.na(percent_lower)) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = plot_data |> filter(all(is.na(percent_lower)), .by = x) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          widest = plot_data |> filter(!is.na(percent_lower)) |>
+            with(cwr_ci_widest(y, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-degree",
+  alt = ct_line_alt(plot_data, "the share of people aged 15 and over with a university degree", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+:::
+
+### Region vs cities and townships
+
+::: panel-tabset
+#### No credential
+
+```{r}
+#| label: no-credential-districts
+
+# From 2006, as the trend charts: 1996 counted the highest level of
+# schooling, whose groups do not match these, so the four dumbbells before
+# University compare 2006 with the latest census
+plot_data <- ct_districts("no_credential_15_plus")
+
+# The rows drawn that have a published 95% interval, for the note below
+interval_rows <- census_data |>
+  filter(measure == "no_credential_15_plus", level %in% c("district", "region"),
+         year %in% range(pull(plot_data, year)), !is.na(percent_lower))
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of people aged 15 and over with no certificate, diploma or degree^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {min(pull(plot_data, year))} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0400-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        # The districts' and the Region's intervals, where published (2021)
+        str_glue(
+          "Starts in 2006: earlier censuses counted the highest level of schooling, not the highest certificate, diploma or degree; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = interval_rows |> pull(year) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = setdiff(range(pull(plot_data, year)), pull(interval_rows, year)) |> str_flatten_comma(" and "),
+          widest = interval_rows |> with(cwr_ci_widest(value, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-no-credential-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people aged 15 and over with no certificate, diploma or degree in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### High school
+
+```{r}
+#| label: high-school-districts
+
+plot_data <- ct_districts("high_school_15_plus")
+
+# The rows drawn that have a published 95% interval, for the note below
+interval_rows <- census_data |>
+  filter(measure == "high_school_15_plus", level %in% c("district", "region"),
+         year %in% range(pull(plot_data, year)), !is.na(percent_lower))
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of people aged 15 and over whose highest credential is a high school diploma or equivalency certificate^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {min(pull(plot_data, year))} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0400-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        # The districts' and the Region's intervals, where published (2021)
+        str_glue(
+          "Starts in 2006: earlier censuses counted the highest level of schooling, not the highest certificate, diploma or degree; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = interval_rows |> pull(year) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = setdiff(range(pull(plot_data, year)), pull(interval_rows, year)) |> str_flatten_comma(" and "),
+          widest = interval_rows |> with(cwr_ci_widest(value, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-high-school-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people aged 15 and over whose highest credential is a high school diploma or equivalency certificate in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Apprenticeship
+
+```{r}
+#| label: trades-districts
+
+plot_data <- ct_districts("trades_15_plus")
+
+# The rows drawn that have a published 95% interval, for the note below
+interval_rows <- census_data |>
+  filter(measure == "trades_15_plus", level %in% c("district", "region"),
+         year %in% range(pull(plot_data, year)), !is.na(percent_lower))
+
+# A gridline every 2 points: scales' own choice, every 2.5, read "2, 5, 8"
+# with whole numbers
+p <- ct_dumbbell(plot_data, x_breaks = breaks_width(2)) +
+  labs(
+    title = "Share of people aged 15 and over whose highest credential is an apprenticeship or trades certificate or diploma^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {min(pull(plot_data, year))} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0400-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        # The districts' and the Region's intervals, where published (2021)
+        str_glue(
+          "Starts in 2006: earlier censuses counted the highest level of schooling, not the highest certificate, diploma or degree; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = interval_rows |> pull(year) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = setdiff(range(pull(plot_data, year)), pull(interval_rows, year)) |> str_flatten_comma(" and "),
+          widest = interval_rows |> with(cwr_ci_widest(value, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-trades-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people aged 15 and over whose highest credential is an apprenticeship or trades certificate or diploma in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### College
+
+```{r}
+#| label: college-districts
+
+plot_data <- ct_districts("college_15_plus")
+
+# The rows drawn that have a published 95% interval, for the note below
+interval_rows <- census_data |>
+  filter(measure == "college_15_plus", level %in% c("district", "region"),
+         year %in% range(pull(plot_data, year)), !is.na(percent_lower))
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of people aged 15 and over whose highest credential is a college, CEGEP or other non-university certificate or diploma^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {min(pull(plot_data, year))} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0400-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        # The districts' and the Region's intervals, where published (2021)
+        str_glue(
+          "Starts in 2006: earlier censuses counted the highest level of schooling, not the highest certificate, diploma or degree; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = interval_rows |> pull(year) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = setdiff(range(pull(plot_data, year)), pull(interval_rows, year)) |> str_flatten_comma(" and "),
+          widest = interval_rows |> with(cwr_ci_widest(value, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-college-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people aged 15 and over whose highest credential is a college, CEGEP or other non-university certificate or diploma in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### University
+
+```{r}
+#| label: education-districts
+
+plot_data <- ct_districts("degree_15_plus")
+
+# The rows drawn that have a published 95% interval, for the note below
+interval_rows <- census_data |>
+  filter(measure == "degree_15_plus", level %in% c("district", "region"),
+         year %in% range(pull(plot_data, year)), !is.na(percent_lower))
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of people aged 15 and over with a university degree^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0400-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        # The districts' and the Region's intervals, where published (2021)
+        str_glue(
+          "All figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = interval_rows |> pull(year) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = setdiff(range(pull(plot_data, year)), pull(interval_rows, year)) |> str_flatten_comma(" and "),
+          widest = interval_rows |> with(cwr_ci_widest(value, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-education-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of people aged 15 and over with a university degree in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+:::
+
+### Dissemination/Enumeration areas
+
+::: panel-tabset
+```{r}
+#| label: education-maps
+#| output: asis
+
+degree_classes <- ct_classes(c(10, 15, 25, 35), label_number(accuracy = 1))
+map_years <- ct_map_years("degree_15_plus")
+
+# Each tab's caption, written out census by census so one tab's notes can be
+# edited or deleted on their own (cwr-charts rule 1d). A new census needs an
+# entry of its own here: ct_map() stops and says so until it has one.
+tab_captions <- list(
+  `2021` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2021 (through CensusMapper)",
+                "2021 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures; shares close together may differ only by sampling error"
+  ),
+  `2016` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2016 (through CensusMapper)",
+                "2016 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures; shares close together may differ only by sampling error"
+  ),
+  `2006` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2006 (through CensusMapper)",
+                "2006 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures; shares close together may differ only by sampling error"
+  ),
+  `1996` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 1996 (through CensusMapper)",
+                "1996 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "No confidence intervals are published for these figures; shares close together may differ only by sampling error"
+  )
+)
+
+maps <- map(map_years, \(census_year) ct_map(
+  "degree_15_plus", census_year, degree_classes,
+  # A long-form share: the share alone (cwr-charts rule 9a)
+  value_words = \(value, numerator, denominator) str_glue("{percent_1(value)} with a university degree"),
+  # Named for the kind of area drawn, with its census: each census has its own
+  # (Greg, 2026-11-12), so the title changes from tab to tab
+  title = str_glue("Share of people aged 15 and over with a university degree<sup>1</sup> by {census_year} {kind}, %",
+                   kind = ct_area_kind("degree_15_plus", census_year)),
+  key_title = "Share with a university degree, %",
+  caption = tab_captions[[as.character(census_year)]],
+  alt = str_glue(
+    "Street map of Waterloo Region that can be dragged and zoomed, with its {census_year} {kind}s shaded by ",
+    "census figures for the share of people aged 15 and over with a university degree, ",
+    "in five classes from under 10% to 35% or more.",
+    kind = ct_area_kind("degree_15_plus", census_year)
+  )
+))
+
+ct_map_tabs(maps, map_years, "education-map")
+```
+:::
+
+## Shelter costs
+
+### Region vs Ontario and Canada
+
+::: panel-tabset
+#### All households
+
+```{r}
+#| label: shelter-all
+
+# Households spending 30% or more of their income on shelter (Greg,
+# 2026-11-13, in place of the Commuting section): owners and renters
+# together. The census works the ratio out for each household from its
+# average monthly shelter costs and average monthly income; income is for the
+# year before the census, so 2021's is 2020's, when pandemic benefits raised
+# many low incomes. 1996 and 2006 are worked out from the owner and renter
+# counts, 2016 and 2021 from the published counts of all households.
+plot_data <- ct_places("shelter_30_all")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of households spending 30% or more of income on shelter^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0255-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      # One note, keyed after the measure: what the ratio is, then the
+      # intervals (rule 1d)
+      notes = c(
+        str_glue(
+          "Average monthly shelter costs as a share of average monthly household income, which each census reports for the year before; pandemic benefits raised many low incomes in 2020, which helped lower the 2021 shares; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = plot_data |> filter(!is.na(percent_lower)) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = plot_data |> filter(all(is.na(percent_lower)), .by = x) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          widest = plot_data |> filter(!is.na(percent_lower)) |>
+            with(cwr_ci_widest(y, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-shelter-all",
+  alt = ct_line_alt(plot_data, "the share of households spending 30% or more of income on shelter", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Owners
+
+```{r}
+#| label: shelter-owners
+
+# Owner households alone. To 2006 the share is worked out from the counts;
+# from 2016 it is the percentage Statistics Canada publishes.
+plot_data <- ct_places("shelter_30_owner")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of owner households spending 30% or more of income on shelter^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0255-01"),
+      credit = "Calculated the 1996 and 2006 shares from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        str_glue(
+          "Average monthly shelter costs as a share of average monthly household income, which each census reports for the year before; pandemic benefits raised many low incomes in 2020, which helped lower the 2021 shares; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = plot_data |> filter(!is.na(percent_lower)) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = plot_data |> filter(all(is.na(percent_lower)), .by = x) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          widest = plot_data |> filter(!is.na(percent_lower)) |>
+            with(cwr_ci_widest(y, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-shelter-owners",
+  alt = ct_line_alt(plot_data, "the share of owner households spending 30% or more of income on shelter", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Renters
+
+```{r}
+#| label: shelter-renters
+
+plot_data <- ct_places("shelter_30_renter")
+
+p <- ct_line(plot_data) +
+  labs(
+    title = "Share of renter households spending 30% or more of income on shelter^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0255-01"),
+      credit = "Calculated the 1996 and 2006 shares from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        str_glue(
+          "Average monthly shelter costs as a share of average monthly household income, which each census reports for the year before; pandemic benefits raised many low incomes in 2020, which helped lower the 2021 shares; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = plot_data |> filter(!is.na(percent_lower)) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = plot_data |> filter(all(is.na(percent_lower)), .by = x) |> pull(x) |> unique() |> str_flatten_comma(" and "),
+          widest = plot_data |> filter(!is.na(percent_lower)) |>
+            with(cwr_ci_widest(y, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-shelter-renters",
+  alt = ct_line_alt(plot_data, "the share of renter households spending 30% or more of income on shelter", percent_1),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Owner costs
+
+```{r}
+#| label: shelter-cost-owners
+
+# Average monthly shelter costs of owners - "owner's major payments" before
+# 2011 - restated in dollars of the latest census year by Ontario's CPI
+# (datasets/census-profile, 02_clean_data.R), as the incomes are. Averages,
+# since the census publishes medians only from 2011. An owner's costs include
+# the mortgage, so the average blends owners still paying one with owners who
+# have paid off their homes.
+plot_data <- ct_places("shelter_cost_owner_constant")
+
+# The axis is in thousands of dollars (1.2 is $1,200 a month), so its four-digit
+# numbers do not run off the right edge (cwr-charts rule 1c)
+p <- ct_line(plot_data, y_labels = label_number(scale = 1e-3, accuracy = 0.1), tip = dollars,
+             growth = TRUE) +
+  labs(
+    title = str_glue("Average monthly shelter costs^1^ of owner households, thousands of {latest_year} dollars"),
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 18-10-0004-01"),
+      credit = str_glue(
+        "Restated each average in {latest_year} dollars with Ontario's consumer price index. ",
+        "Calculated each place's growth between the first census shown and the latest."
+      ),
+      # The title names the dollars, so no prices note (rule 1d); the
+      # no-intervals note alone is note 1, keyed after the measure
+      notes = c(
+        "All figures are sample estimates with no published confidence intervals, so averages close together may differ only by sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-shelter-cost-owners",
+  alt = ct_line_alt(plot_data, str_glue("the average monthly shelter costs of owner households in {latest_year} dollars"), dollars, growth = TRUE),
+  height = 5, phone_height = 4.5
+)
+```
+
+#### Renter costs
+
+```{r}
+#| label: shelter-cost-renters
+
+# Average monthly shelter costs of renters - "gross rent" before 2011: the
+# rent and the costs of electricity, heat, water and other municipal services
+plot_data <- ct_places("shelter_cost_renter_constant")
+
+p <- ct_line(plot_data, y_labels = label_number(scale = 1e-3, accuracy = 0.1), tip = dollars,
+             growth = TRUE) +
+  labs(
+    title = str_glue("Average monthly shelter costs^1^ of renter households, thousands of {latest_year} dollars"),
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 18-10-0004-01"),
+      credit = str_glue(
+        "Restated each average in {latest_year} dollars with Ontario's consumer price index. ",
+        "Calculated each place's growth between the first census shown and the latest."
+      ),
+      notes = c(
+        "All figures are sample estimates with no published confidence intervals, so averages close together may differ only by sampling error"
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-shelter-cost-renters",
+  alt = ct_line_alt(plot_data, str_glue("the average monthly shelter costs of renter households in {latest_year} dollars"), dollars, growth = TRUE),
+  height = 5, phone_height = 4.5
+)
+```
+:::
+
+### Region vs cities and townships
+
+::: panel-tabset
+#### All households
+
+```{r}
+#| label: shelter-districts
+
+plot_data <- ct_districts("shelter_30_all")
+
+# The rows drawn that have a published 95% interval, for the note below
+interval_rows <- census_data |>
+  filter(measure == "shelter_30_all", level %in% c("district", "region"),
+         year %in% range(pull(plot_data, year)), !is.na(percent_lower))
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of households spending 30% or more of income on shelter^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0255-01"),
+      credit = "Calculated each place's share from the published counts, and the 2021 shares' 95% confidence intervals from the published bounds.",
+      notes = c(
+        # The districts' and the Region's intervals, where published (2021)
+        str_glue(
+          "Average monthly shelter costs as a share of average monthly household income, which each census reports for the year before; pandemic benefits raised many low incomes in 2020, which helped lower the 2021 shares; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = interval_rows |> pull(year) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = setdiff(range(pull(plot_data, year)), pull(interval_rows, year)) |> str_flatten_comma(" and "),
+          widest = interval_rows |> with(cwr_ci_widest(value, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-shelter-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of households spending 30% or more of income on shelter in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Owners
+
+```{r}
+#| label: shelter-owners-districts
+
+plot_data <- ct_districts("shelter_30_owner")
+
+# The rows drawn that have a published 95% interval, for the note below
+interval_rows <- census_data |>
+  filter(measure == "shelter_30_owner", level %in% c("district", "region"),
+         year %in% range(pull(plot_data, year)), !is.na(percent_lower))
+
+p <- ct_dumbbell(plot_data) +
+  labs(
+    title = "Share of owner households spending 30% or more of income on shelter^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0255-01"),
+      credit = str_glue("Calculated the {first_year} shares from the published counts, and the {latest_year} shares' 95% confidence intervals from the published bounds."),
+      notes = c(
+        # The districts' and the Region's intervals, where published (2021)
+        str_glue(
+          "Average monthly shelter costs as a share of average monthly household income, which each census reports for the year before; pandemic benefits raised many low incomes in 2020, which helped lower the 2021 shares; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = interval_rows |> pull(year) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = setdiff(range(pull(plot_data, year)), pull(interval_rows, year)) |> str_flatten_comma(" and "),
+          widest = interval_rows |> with(cwr_ci_widest(value, percent_lower, percent_upper))
+        )
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-shelter-owners-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of owner households spending 30% or more of income on shelter in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Renters
+
+```{r}
+#| label: shelter-renters-districts
+
+# Wellesley's 2021 share has a coefficient of variation of 16.6% or more (E),
+# so it is blanked in the dataset and never used (cwr-charts rule 9b): its row
+# keeps its 1996 dot and reads "Not reported", keyed to the stock note
+plot_data <- ct_districts("shelter_30_renter")
+
+# The rows drawn that have a published 95% interval, for the note below
+interval_rows <- census_data |>
+  filter(measure == "shelter_30_renter", level %in% c("district", "region"),
+         year %in% range(pull(plot_data, year)), !is.na(percent_lower))
+
+p <- ct_dumbbell(plot_data, not_reported = "Not reported²") +
+  labs(
+    title = "Share of renter households spending 30% or more of income on shelter^1^, %",
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 98-10-0255-01"),
+      credit = str_glue("Calculated the {first_year} shares from the published counts, and the {latest_year} shares' 95% confidence intervals from the published bounds."),
+      notes = c(
+        # The districts' and the Region's intervals, where published (2021)
+        str_glue(
+          "Average monthly shelter costs as a share of average monthly household income, which each census reports for the year before; pandemic benefits raised many low incomes in 2020, which helped lower the 2021 shares; all figures are sample estimates: those for {ci_years} have 95% confidence intervals within ±{widest} percentage points; those for {no_ci_years} have none published, so shares close together may differ only by sampling error",
+          ci_years = interval_rows |> pull(year) |> unique() |> str_flatten_comma(" and "),
+          no_ci_years = setdiff(range(pull(plot_data, year)), pull(interval_rows, year)) |> str_flatten_comma(" and "),
+          widest = interval_rows |> with(cwr_ci_widest(value, percent_lower, percent_upper))
+        ),
+        "The sampling error exceeds 16.6%, so the value is too unreliable to report."
+      )
+    )
+  )
+
+cwr_interactive(
+  p, "fig-shelter-renters-districts",
+  alt = ct_dumbbell_alt(plot_data, "the share of renter households spending 30% or more of income on shelter in each district and the Region", percent_1),
+  height = 4.5, phone_height = 4.5, phone_gap = 2
+)
+```
+
+#### Owner costs
+
+```{r}
+#| label: shelter-cost-owners-districts
+
+plot_data <- ct_districts("shelter_cost_owner_constant")
+
+# The axis is in thousands of dollars (1.4 is $1,400 a month), a gridline
+# every $200
+p <- ct_dumbbell(plot_data, x_labels = label_number(scale = 1e-3, accuracy = 0.1),
+                 x_breaks = breaks_width(200), tip = dollars, growth = TRUE) +
+  labs(
+    title = str_glue("Average monthly shelter costs^1^ of owner households, thousands of {latest_year} dollars"),
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 18-10-0004-01"),
+      credit = str_glue(
+        "Restated each average in {latest_year} dollars with Ontario's consumer price index. ",
+        "Calculated each place's growth between the two censuses shown."
+      ),
+      # The title names the dollars, so no prices note (rule 1d); the
+      # no-intervals note alone is note 1, keyed after the measure
+      notes = c(
+        "All figures are sample estimates with no published confidence intervals, so averages close together may differ only by sampling error"
+      )
+    )
+  )
+
+# A little taller, as the income chart: with eight rows, the first growth
+# label needs the room to clear the years under the top row
+cwr_interactive(
+  p, "fig-shelter-cost-owners-districts",
+  alt = ct_dumbbell_alt(plot_data, str_glue("the average monthly shelter costs of owner households in {latest_year} dollars in each district and the Region"), dollars, growth = TRUE),
+  height = 5.2, phone_height = 4.8, phone_gap = 2
+)
+```
+
+#### Renter costs
+
+```{r}
+#| label: shelter-cost-renters-districts
+
+plot_data <- ct_districts("shelter_cost_renter_constant")
+
+# The axis is in thousands of dollars, a gridline every $200
+p <- ct_dumbbell(plot_data, x_labels = label_number(scale = 1e-3, accuracy = 0.1),
+                 x_breaks = breaks_width(200), tip = dollars, growth = TRUE) +
+  labs(
+    title = str_glue("Average monthly shelter costs^1^ of renter households, thousands of {latest_year} dollars"),
+    caption = cwr_caption(
+      "Statistics Canada",
+      details = c(str_glue("Census of Population, {first_year} to {latest_year} (through CensusMapper)"),
+                  "Table 18-10-0004-01"),
+      credit = str_glue(
+        "Restated each average in {latest_year} dollars with Ontario's consumer price index. ",
+        "Calculated each place's growth between the two censuses shown."
+      ),
+      notes = c(
+        "All figures are sample estimates with no published confidence intervals, so averages close together may differ only by sampling error"
+      )
+    )
+  )
+
+# A little taller, as the income chart: with eight rows, the first growth
+# label needs the room to clear the years under the top row
+cwr_interactive(
+  p, "fig-shelter-cost-renters-districts",
+  alt = ct_dumbbell_alt(plot_data, str_glue("the average monthly shelter costs of renter households in {latest_year} dollars in each district and the Region"), dollars, growth = TRUE),
+  height = 5.2, phone_height = 4.8, phone_gap = 2
+)
+```
+:::
+
+### Dissemination areas
+
+::: panel-tabset
+```{r}
+#| label: shelter-maps
+#| output: asis
+
+# Every census from 2006: in 1996 the count spending 30% or more leaves out
+# farm households but the households it is a share of include them, which
+# lowers the share in farm areas (by 1.5 points in Wellesley as a whole, as
+# 2001 shows, and by much more in a small area of farms). See the README's
+# Reliability table.
+shelter_classes <- ct_classes(c(10, 15, 20, 30), label_number(accuracy = 1))
+map_years <- ct_map_years("shelter_30_all") |> keep(\(census_year) census_year > 1996)
+
+# Each tab's caption, written out census by census so one tab's notes can be
+# edited or deleted on their own (cwr-charts rule 1d). A new census needs an
+# entry of its own here: ct_map() stops and says so until it has one.
+# Statistics Canada publishes a small area's very small count as zero
+# (02_clean_data.R): under 10% in an area of 100 households or more, not
+# reported in a smaller one - the unnumbered note
+tab_captions <- list(
+  `2021` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2021 (through CensusMapper)",
+                "2021 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "Average monthly shelter costs as a share of average monthly household income, which each census reports for the year before; no confidence intervals are published for these figures, which are sample estimates; shares close together may differ only by sampling error",
+    unnumbered = "A very small count is published as zero: such areas are shown as under 10% if they have 100 households or more, and as not reported otherwise"
+  ),
+  `2016` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2016 (through CensusMapper)",
+                "2016 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "Average monthly shelter costs as a share of average monthly household income, which each census reports for the year before; no confidence intervals are published for these figures, which are sample estimates; shares close together may differ only by sampling error",
+    unnumbered = "A very small count is published as zero: such areas are shown as under 10% if they have 100 households or more, and as not reported otherwise"
+  ),
+  `2006` = cwr_caption(
+    "Statistics Canada",
+    details = c("Census of Population, 2006 (through CensusMapper)",
+                "2006 Census boundary files"),
+    credit = "Calculated each area's share from the published counts.",
+    notes = "Average monthly shelter costs as a share of average monthly household income, which each census reports for the year before; no confidence intervals are published for these figures, which are sample estimates; shares close together may differ only by sampling error",
+    unnumbered = "A very small count is published as zero: such areas are shown as under 10% if they have 100 households or more, and as not reported otherwise"
+  )
+)
+
+maps <- map(map_years, \(census_year) ct_map(
+  "shelter_30_all", census_year, shelter_classes,
+  # A long-form share: the share alone (cwr-charts rule 9a). A published
+  # count of zero is a small count up to 10, kept only in areas of 100
+  # households or more (02_clean_data.R), so its share is "under 10%", never
+  # 0%; its value of 0 puts it in the lowest class.
+  value_words = \(value, numerator, denominator) if_else(
+    numerator == 0,
+    "Under 10% spend 30% or more on shelter (a small count, published as zero)",
+    str_glue("{percent_1(value)} spend 30% or more on shelter")
+  ),
+  # Named for the kind of area drawn, with its census (Greg, 2026-11-12)
+  title = str_glue("Share of households spending 30% or more of income on shelter<sup>1</sup> by {census_year} {kind}, %",
+                   kind = ct_area_kind("shelter_30_all", census_year)),
+  key_title = "Share spending 30% or more on shelter, %",
+  caption = tab_captions[[as.character(census_year)]],
+  alt = str_glue(
+    "Street map of Waterloo Region that can be dragged and zoomed, with its {census_year} {kind}s shaded by ",
+    "census figures for the share of households spending 30% or more of income on shelter, ",
+    "in five classes from under 10% to 30% or more.",
+    kind = ct_area_kind("shelter_30_all", census_year)
+  )
+))
+
+ct_map_tabs(maps, map_years, "shelter-map")
+```
+:::
+
+::: {#key-terms .callout-note collapse="true"}
+## Key terms
+
+```{=html}
+<!-- The terms a reader needs to read the charts correctly, each with its official
+     definition. The table is printed from the "Key terms" table in this page's
+     README.md, so there is only ever one copy. Edit the definitions there. A term whose
+     Definition cell is still empty is left out of the page, and the render warns until
+     it is defined or deleted. -->
+```
+
+```{r}
+#| label: key-terms
+#| output: asis
+
+# Prints the key terms from this page's README.md - edit them there, not here
+cwr_key_terms_table("census-trends")
+```
+:::
+
+::: {#data-sources-and-reliability .callout-note collapse="true"}
+## Data sources and reliability
+
+```{=html}
+<!-- Where the data came from, what was excluded and why, and any caveat a careful
+     reader should know: write that here, above the tables. Neither table is written
+     here - the chunks below print both straight out of this page's README.md. -->
+```
+
+### Detailed table sources
+
+```{r}
+#| label: detailed-sources
+#| output: asis
+
+# Lists every chart's sources in full, by figure number. Each row comes from
+# the `details` and `credit` in that chart's own cwr_caption() - edit them
+# there, not here. It has to stay below the last chart, which is why it lives
+# in this box.
+cwr_detailed_sources_table()
+```
+
+### Sources
+
+```{r}
+#| label: sources
+#| output: asis
+
+# Prints the source table from this page's README.md - edit it there, not here
+cwr_sources_table("census-trends")
+```
+
+### Reliability
+
+```{r}
+#| label: reliability
+#| output: asis
+
+# Prints the data-quality issues from the Reliability table in this page's
+# README.md - edit them there, not here. To leave an issue out of the page, do
+# not delete its row: write why in its "Left out of the post because" column.
+cwr_reliability_table("census-trends")
+```
+:::
+
+::: {.callout-note collapse="true"}
+## Reproducibility
+
+**Reproduce the page**: get the code behind every chart and map from [`census-trends/`](https://github.com/gpberber/chartingwaterlooregion/tree/master/census-trends), and the census figures it draws on from [`datasets/census-profile/`](https://github.com/gpberber/chartingwaterlooregion/tree/master/datasets/census-profile), on GitHub.
+
+```{r}
+#| label: session-info
+
+cwr_session_info()
+```
+:::

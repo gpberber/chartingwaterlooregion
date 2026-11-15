@@ -17,6 +17,7 @@
 #   cwr_leaflet()   a leaflet street map set out like a house chart
 #   cwr_hover_box() a leaflet map's hover text shown in a corner box, not
 #                   by the pointer
+#   cwr_fit_to_outlines()  small areas made to meet the district lines exactly
 #
 # sf is not loaded here: a post or script that draws a map loads it itself
 # (library(sf)), and these functions call sf:: explicitly so they work either
@@ -195,7 +196,8 @@ cwr_text_on_fill <- function(values, low, high, limits, switch_at = 55) {
 # like a chart's labs(), and `caption` is cwr_caption()'s output, written in
 # the chunk as for any chart; its markdown (*italics*, <sup>, <br>) is turned
 # into HTML here. `alt` describes the map for screen readers, which announce
-# it as a figure.
+# it as a figure. `subtitle = NULL` draws no subtitle line, for a map whose
+# title and tab already say it all (the Census Trends maps, Greg, 2026-11-12).
 #
 # Use it in a chunk WITHOUT `output: asis`. `id` ("fig-...") numbers the map
 # like any chart (Greg, 2026-10-14): it goes in a Quarto figure div, so
@@ -255,6 +257,9 @@ cwr_leaflet <- function(map, title, subtitle, caption, alt, id = NULL,
     # is set in its own style, in proportion to its swatches
     ".cwr-map-key { max-width: 720px; margin: 0 auto 0.6rem; text-align: center; font-size: 0.75rem; line-height: 1.2; }",
     ".cwr-map-key-title { font-weight: 700; font-size: 0.85rem; margin-bottom: 0.35rem; }",
+    # A map with no subtitle: the key keeps the subtitle's gap below the title
+    # (0.6rem; the title's own 0.3rem margin collapses into this one)
+    ".cwr-leaflet-title + .cwr-map-key { margin-top: 0.6rem; }",
     ".cwr-map-key-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 2px; }",
     ".cwr-map-key-group { display: flex; flex-direction: column; min-width: 0; }",
     ".cwr-map-key-heading { margin-bottom: 3px; }",
@@ -293,7 +298,7 @@ cwr_leaflet <- function(map, title, subtitle, caption, alt, id = NULL,
       role = "figure",
       `aria-label` = alt,
       htmltools::tags$div(class = "cwr-leaflet-title", htmltools::HTML(title)),
-      htmltools::tags$div(class = "cwr-leaflet-subtitle", htmltools::HTML(subtitle)),
+      if (!is.null(subtitle)) htmltools::tags$div(class = "cwr-leaflet-subtitle", htmltools::HTML(subtitle)),
       legend,
       map,
       htmltools::tags$div(class = "cwr-leaflet-caption", htmltools::HTML(caption_html))
@@ -414,4 +419,130 @@ cwr_hover_box <- function(map, position = "topleft",
     }",
     data = list(position = position, prompt = prompt)
   )
+}
+
+# Small areas that meet the district lines exactly (Greg, 2026-11-10, a stock
+# method for every street map of small areas under district outlines).
+#
+# The census's small areas (dissemination areas, census tracts) and its
+# districts come from separate boundary files, each thinned on its own, and a
+# map often draws one census's areas under another census's district lines. So
+# along a district line the areas' edges wander a few metres to a hundred
+# either side of it: shading spills over the line here and stops short of it
+# there, and a white area edge runs beside the grey district line. This makes
+# the areas meet every district line exactly, in three steps:
+#
+#   1. Cut. Each area is cut along the district lines (st_intersection()), so
+#      nothing reaches past a line, and nothing past the Region's outer edge -
+#      the cut the population-since-1971 maps make at the cities' edge
+#      (datasets/population-since-1971/R/02_clean_data.R).
+#   2. Drop the spill. A piece that is only a thin strip of an area lying over
+#      a line in the next district is dropped: thin means narrower on average
+#      than `tolerance`, its area divided by half its perimeter (a strip w
+#      wide and L long has area wL and a perimeter of about 2L). A census
+#      tract that truly crosses a district line keeps its piece on the other
+#      side, which is wide.
+#   3. Fill the gaps. Inside each district, any thin strip that no area covers
+#      - where an area stopped short of the line, or two neighbours' thinned
+#      edges part - is added to the area it borders most (the one with most
+#      ground within 2 m of it). Its outer edge is the district line itself,
+#      so the area now ends exactly on the line.
+#
+# Each area's pieces are then joined again, one row per area as given.
+#
+#   areas       the small areas, an sf object in metres (cwr_map_crs)
+#   outlines    the districts drawn over them, in the same projection
+#   tolerance   the widest strip, in metres, treated as a boundary mismatch
+#               rather than real ground: 50 is wider than the wandering
+#               measured on the census-profile maps (most within 30 m), and
+#               narrower than any real small area
+#
+# (Alternatives: sf::st_snap(), pulling the areas' corners onto the lines,
+# which left about 40% of the census-profile maps' district lines without an
+# area edge on them, since an edge between two corners still cuts across the
+# line's bends; or drawing the district lines from the areas themselves,
+# which fails where a census tract crosses a district line.)
+cwr_fit_to_outlines <- function(areas, outlines, tolerance = 50) {
+  # How wide a shape is on average: its area over half its perimeter
+  mean_width <- \(shape) {
+    as.numeric(sf::st_area(shape)) /
+      (as.numeric(sf::st_length(sf::st_cast(sf::st_boundary(shape), "MULTILINESTRING"))) / 2)
+  }
+  # Polygon parts only, one row per polygon (a cut can leave a stray line or
+  # point where two edges touch)
+  polygons_of <- \(shapes) {
+    shapes |>
+      sf::st_collection_extract("POLYGON") |>
+      sf::st_cast("MULTIPOLYGON") |>
+      sf::st_cast("POLYGON") |>
+      suppressWarnings()
+  }
+
+  districts <- outlines |>
+    sf::st_geometry() |>
+    sf::st_sf(.district = seq_along(sf::st_geometry(outlines)), geometry = _)
+  areas <- dplyr::mutate(areas, .fit_id = dplyr::row_number())
+  # One name for every shape column below ("geom" in a GeoPackage, "geometry"
+  # elsewhere), so the strips bound to the pieces in step 3 land in the same
+  # column rather than one of their own
+  sf::st_geometry(areas) <- "geometry"
+
+  # 1 and 2: cut along the district lines, then drop thin spill
+  lines <- districts |> sf::st_geometry() |> sf::st_boundary() |> sf::st_union()
+  pieces <- areas |>
+    dplyr::select(".fit_id") |>
+    sf::st_snap(lines, tolerance = tolerance) |>
+    sf::st_make_valid() |>
+    sf::st_intersection(districts) |>
+    suppressWarnings() |>
+    polygons_of()
+  pieces$.width <- mean_width(sf::st_geometry(pieces))
+  pieces <- pieces |>
+    dplyr::filter(.width >= tolerance | dplyr::n() == 1, .by = ".fit_id") |>
+    dplyr::select(".fit_id", ".district")
+
+  # 3: the thin strips each district has left uncovered, each given to the
+  # area it borders most within the same district
+  gaps <- districts |>
+    split(districts$.district) |>
+    purrr::map(\(district) {
+      covered <- pieces |> dplyr::filter(.district == district$.district) |> sf::st_union()
+      uncovered <- sf::st_difference(sf::st_geometry(district), covered)
+      # A district drawn whole, or covered without a gap, leaves nothing
+      if (length(uncovered) == 0) return(NULL)
+      sf::st_sf(.district = district$.district, geometry = uncovered)
+    }) |>
+    dplyr::bind_rows() |>
+    polygons_of()
+  gaps <- gaps[mean_width(sf::st_geometry(gaps)) < tolerance, ] |>
+    dplyr::mutate(.gap = dplyr::row_number())
+  if (nrow(gaps) > 0) {
+    touching <- gaps |>
+      sf::st_buffer(2) |>
+      sf::st_intersection(dplyr::rename(pieces, .piece_district = ".district")) |>
+      suppressWarnings() |>
+      dplyr::filter(.district == .piece_district)
+    touching$.shared <- as.numeric(sf::st_area(touching))
+    owners <- touching |>
+      sf::st_drop_geometry() |>
+      dplyr::summarise(.shared = sum(.shared), .by = c(".gap", ".fit_id")) |>
+      dplyr::slice_max(.shared, n = 1, by = ".gap", with_ties = FALSE)
+    pieces <- dplyr::bind_rows(
+      pieces,
+      gaps |>
+        dplyr::inner_join(owners, by = ".gap") |>
+        dplyr::select(".fit_id", ".district")
+    )
+  }
+
+  # One row per area again, its pieces joined
+  shapes <- pieces |>
+    dplyr::group_by(.fit_id) |>
+    dplyr::summarise(.groups = "drop") |>
+    sf::st_make_valid()
+  areas |>
+    sf::st_drop_geometry() |>
+    dplyr::inner_join(shapes, by = ".fit_id") |>
+    sf::st_as_sf() |>
+    dplyr::select(-".fit_id")
 }

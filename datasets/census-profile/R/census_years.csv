@@ -1,0 +1,7 @@
+year,dataset,long_form,income_year,income_basis
+1996,CA1996,20% sample,1995,sample
+2001,CA01,20% sample,2000,sample
+2006,CA06,20% sample,2005,sample
+2011,CA11,"NHS, voluntary",2010,sample
+2016,CA16,25% sample,2015,tax records
+2021,CA21,25% sample,2020,tax records

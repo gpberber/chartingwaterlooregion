@@ -168,13 +168,15 @@ $code-color: #333333;
 }
 .quarto-title-meta-heading { color: $cwr-grey; }
 
-// The Vital Statistics page (body-classes: vital-statistics in its YAML) puts
-// its "Last updated" date (date-modified:) on one line under the description,
+// The Vital Statistics and Census Trends pages (body-classes: vital-statistics
+// or census-trends in their YAML) put
+// their "Last updated" date (date-modified:) on one line under the description,
 // "Last updated September 29, 2026", instead of Quarto's label-over-value
 // column, and rules the same thin grey line the theme draws under every h2
 // heading below it.
 // (Specific enough to outrank Quarto's own grid rule for the metadata row.)
-body.vital-statistics #title-block-header.quarto-title-block .quarto-title-meta {
+body.vital-statistics #title-block-header.quarto-title-block .quarto-title-meta,
+body.census-trends #title-block-header.quarto-title-block .quarto-title-meta {
   display: block;
   margin-top: 0.5rem;
   border-bottom: 1px solid rgba(0, 0, 0, 0.1);
@@ -192,6 +194,19 @@ body.vital-statistics #title-block-header.quarto-title-block .quarto-title-meta 
   }
   .quarto-title-meta-contents { font-size: inherit; }
   .quarto-title-meta-contents p { margin: 0; }
+}
+
+// The Census Trends maps on a phone: 380px tall instead of the 440px that
+// cwr_leaflet() (R/maps.R) gives every map. The Region is wider than it is
+// tall, so at a phone's width it fills only about 210px of the map's height
+// and the rest was empty countryside (Greg, 2026-11-12). Not shorter: the
+// hover box in the top-right corner grows to about 95px when it shows an
+// area's figures, and below 380px it covers the north tip of Woolwich (400px
+// would clear even the language maps' tallest box). This page only: the
+// population-since-1971 posts keep 440px for their own districts' shapes.
+// (More specific than R/maps.R's rule, so it wins over its !important.)
+@media (max-width: 767px) {
+  body.census-trends .cwr-leaflet .leaflet { height: 380px !important; }
 }
 
 // Quarto lays the title block's metadata out in two columns, so a post that has

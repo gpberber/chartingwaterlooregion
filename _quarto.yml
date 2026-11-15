@@ -14,6 +14,7 @@ project:
     - "!_templates/"
     - "!datasets/"      # shared data pipelines and exploration notebooks
     - "!vital-statistics/R/"   # the Vital Statistics page's data scripts
+    - "!census-trends/R/"      # the Census Trends page's card script
   resources:
     # A leading slash anchors a pattern to the project root. Without it Quarto
     # matches the folder name at any depth, so "images/" also copied the
@@ -76,6 +77,9 @@ website:
       # The standing page of regularly updated charts, ahead of About
       - text: Vital Statistics
         href: vital-statistics/index.qmd
+      # The standing page of census charts and maps, 1996 on
+      - text: Census Trends
+        href: census-trends/index.qmd
       - text: About
         href: about.qmd
       - icon: github

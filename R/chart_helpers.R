@@ -385,7 +385,17 @@ cwr_log_caption <- function(caption, id, part_of = NULL) {
 cwr_check_note_keys <- function(plot, id) {
   heading <- str_c(plot$labels$title %||% "", " ", plot$labels$subtitle %||% "")
   keys <- str_match_all(heading, "\\^(\\d+)\\^|<sup>(\\d+)</sup>")[[1]]
-  keys <- sort(unique(as.integer(coalesce(keys[, 2], keys[, 3]))))
+  keys <- as.integer(coalesce(keys[, 2], keys[, 3]))
+  # A key can also sit in the plot itself, as a Unicode superscript in a text
+  # label - the stock "Not reported²" on a row whose figure was blanked
+  # (rule 9b) - in the plot's data or a layer's own
+  superscripts <- c("¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹")
+  label_text <- c(list(plot$data), map(plot$layers, \(layer) layer$data)) |>
+    keep(is.data.frame) |>
+    map(\(data) as.character(data[["label"]])) |>
+    unlist()
+  in_labels <- which(map_lgl(superscripts, \(key) any(str_detect(label_text, fixed(key)), na.rm = TRUE)))
+  keys <- sort(unique(c(keys, in_labels)))
   # cwr_caption() starts each numbered note with its <sup>n</sup>
   notes <- str_match_all(plot$labels$caption %||% "", "<sup>(\\d+)</sup> ")[[1]][, 2]
   numbered <- seq_along(notes)
@@ -927,6 +937,11 @@ cwr_line_labels <- function(data, x, y, group, at = NULL, side = "above",
 #              its usual distance, with no line; Greg, 2026-10-07)
 #   phone_leader  the same for the phone version, where it differs (NULL
 #              keeps the desktop's)
+#   x_floor    an x, in data units, that no label may start left of: a label
+#              sliding left stops `gap` mm right of it. For an axis line at
+#              zero, which a label slid to the panel's edge would cover
+#              (Census Trends' growth labels, 2026-11-12). NULL: the panel's
+#              edge only.
 #
 # A label that would run out of the panel sideways is slid back inside it.
 # A label above or below a point that could be read as a neighbour's - one
@@ -949,7 +964,7 @@ cwr_line_labels <- function(data, x, y, group, at = NULL, side = "above",
 cwr_point_labels <- function(data, x, y, label, position = "above", hjust = 0.5,
                              phone_position = NULL, phone_hjust = NULL, lines = NULL,
                              gap = 0.8, point_size = 2, phone_point_scale = 0.65, limits = NULL,
-                             leader = 2.5, phone_leader = NULL) {
+                             leader = 2.5, phone_leader = NULL, x_floor = NULL) {
   points <- data |>
     cwr_point_columns(x = {{ x }}, y = {{ y }}, label = {{ label }})
   n <- nrow(points)
@@ -997,14 +1012,17 @@ cwr_point_labels <- function(data, x, y, label, position = "above", hjust = 0.5,
     pos <- if (phone) phone_position else position
     hj <- if (phone) phone_hjust else hjust
     ld <- if (phone) phone_leader else leader
+    # The furthest left a label may start: the panel's edge, or `gap` mm right
+    # of `x_floor` when one is given
+    x_lo <- max(panel$x_range[1], if (!is.null(x_floor)) x_floor + gap * x_per_mm)
 
-    pmap(list(points$x, points$y, points$label, pos, hj, ld), \(x0, y0, lab, p, h, l) {
+    placed <- pmap(list(points$x, points$y, points$label, pos, hj, ld), \(x0, y0, lab, p, h, l) {
       width <- panel$label_mm[[lab]] * x_per_mm
       has_drop <- str_detect(lab, "[gjpqy,;]")
       if (p %in% c("above", "below")) {
         # Slide a label that would leave the panel back inside it
         x_left <- x0 - h * width
-        x_left <- min(max(x_left, panel$x_range[1]), panel$x_range[2] - width)
+        x_left <- min(max(x_left, x_lo), panel$x_range[2] - width)
         x_pos <- x_left + h * width
         window <- c(x_left, x_left + width)
         near <- heights_in(window)
@@ -1083,6 +1101,41 @@ cwr_point_labels <- function(data, x, y, label, position = "above", hjust = 0.5,
     }) |>
       list_rbind() |>
       mutate(label = points$label, fontface = "plain")
+
+    # Labels side by side never overlap (Greg, 2026-11-10, a stock rule). A
+    # label above or below its point is centred on it when it fits; when two
+    # on the same line - a dumbbell's two years under dots too close together
+    # - would run into each other, the left one is moved left and the right
+    # one right, by equal amounts, until `spread` mm of clear space lies
+    # between them, and each stays inside the panel. A label pinned to its
+    # point's side by hjust is moved the same way if it still overlaps.
+    spread <- 1.5
+    above_below <- which(placed$vjust %in% c(0, 1))
+    width <- map_dbl(placed$label, \(lab) panel$label_mm[[lab]]) * x_per_mm
+    left <- placed$x - placed$hjust * width
+    pairs <- tidyr::expand_grid(i = above_below, j = above_below) |>
+      filter(i < j, placed$vjust[i] == placed$vjust[j],
+             abs(placed$y[i] - placed$y[j]) < cap * y_per_mm)
+    for (pass in seq_len(if (nrow(pairs)) 30 else 0)) {
+      moved <- FALSE
+      for (k in seq_len(nrow(pairs))) {
+        i <- pairs$i[k]
+        j <- pairs$j[k]
+        # lo is the label whose middle is further left
+        lo <- if (left[i] + width[i] / 2 <= left[j] + width[j] / 2) i else j
+        hi <- if (lo == i) j else i
+        overlap <- left[lo] + width[lo] + spread * x_per_mm - left[hi]
+        if (overlap > 1e-6 * x_per_mm) {
+          left[lo] <- left[lo] - overlap / 2
+          left[hi] <- left[hi] + overlap / 2
+          moved <- TRUE
+        }
+      }
+      # Back inside the panel; the next pass pushes the other label further
+      left <- pmin(pmax(left, x_lo), panel$x_range[2] - width)
+      if (!moved) break
+    }
+    placed |> mutate(x = left + hjust * width)
   }
 
   # First guess, for a chart not drawn by cwr_figure() or cwr_interactive(),
@@ -1159,6 +1212,31 @@ cwr_half_points <- function(mapping = NULL, data = NULL, ..., inherit.aes = TRUE
     mapping = mapping, data = data, params = list(...),
     inherit.aes = inherit.aes, show.legend = FALSE
   )
+}
+
+# cwr_points_overlap(): TRUE where two dots of a pair - a dumbbell row's two
+# years, `a` and `b` - would cover each other on the page, in the version being
+# drawn. A stock rule (Greg, 2026-11-10): a dumbbell's two dots become half
+# dots wherever they overlap, on every dumbbell. Called inside aes(), as
+# cwr_fits_inside() is, because only then is the panel measured (cwr_figure()
+# and cwr_interactive() measure it before each draw, cwr_set_panel_mm() in
+# figures.R): the same pair can overlap on the phone, where the axis is half
+# as wide, and not on the desktop. Two dots overlap when their centres are
+# closer than a dot is wide; `size` is the size given to geom_point(), shrunk
+# on the phone as the dots are (phone_point_scale). Drawn outside cwr_figure()
+# (RStudio's inline preview), nothing is measured and no pair overlaps.
+#
+#   geom_point(aes(x = start, y = place, alpha = if_else(cwr_points_overlap(start, end, 4), 0, 1)), size = 4)
+#   cwr_half_points(data = dots, aes(x = value, y = place, side = side,
+#                   alpha = if_else(cwr_points_overlap(start, end, 4), 1, 0)), size = 4)
+cwr_points_overlap <- function(a, b, size, axis = "x", stroke = 0.5) {
+  panel_mm <- getOption("cwr.panel_mm")
+  if (is.null(panel_mm)) return(rep(FALSE, length(a)))
+  if (cwr_on_phone()) size <- size * getOption("cwr.point_scale", 1)
+  # A filled circle's radius: 0.375 of its font size, as GeomCwrHalfPoint
+  # measures it (above), in mm
+  radius <- 0.375 * (size * .pt + stroke * .stroke / 2) * 25.4 / 72.27
+  abs(a - b) * panel_mm[[axis]] < 2 * radius
 }
 
 # ---- Year labels, Economist style --------------------------------------------

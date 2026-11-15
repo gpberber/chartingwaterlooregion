@@ -340,6 +340,8 @@ ggplot_add.cwr_right_axis <- function(object, plot, ...) {
   continuous <- inherits(y_scale, "ScaleContinuous")
 
   if (continuous) {
+    # Set below when the axis starts exactly at zero or an index's base
+    on_axis <- FALSE
     y_scale <- y_scale$clone()
 
     # Numbers without zeros they all share at the end (cwr_trim_zeros() above)
@@ -355,6 +357,37 @@ ggplot_add.cwr_right_axis <- function(object, plot, ...) {
     expand <- if (inherits(y_scale$expand, "waiver")) expansion(mult = 0.05) else y_scale$expand
     base <- object$index
     indexed <- !is.null(base) && y_range[1] <= base && y_range[2] >= base
+
+    # ---- 2a. Data that fall between too few gridlines ------------------------
+    # A chart whose breaks are a fixed step wider than its data's spread
+    # (median incomes of $63,000 to $97,000 with a gridline every $25,000)
+    # gets only one gridline inside its range, 75, and with one gridline
+    # nothing below can tell a cut axis, add a gridline beyond the data or
+    # place the zig-zag (Greg, 2026-11-10, fig-income on Census Trends). So the
+    # scale's own breaks are asked for again over a wider stretch, and the
+    # gridlines kept are those from the first the data do not run more than
+    # cwr_gridline_reach of a step below, to the first they do not run that
+    # far above (50, 75 and 100 there). The panel is stretched to show them.
+    # Several panels with their own y scales are left to cwr_panel_cuts().
+    if (length(breaks) < 2 && length(built$layout$panel_params) == 1 && nrow(extent) > 0) {
+      top <- max(extent$top)
+      low <- min(extent$bottom)
+      spread <- max(top - low, abs(top), 1e-9)
+      # (a fresh copy of the scale, trained on the wider stretch: an untrained
+      # scale returns no breaks at all)
+      asked <- y_scale$clone()
+      asked$train(c(low - spread, top + spread))
+      wider <- asked$get_breaks()
+      wider <- sort(unique(wider[is.finite(wider)]))
+      if (length(wider) >= 2) {
+        step <- min(diff(wider))
+        from <- max(wider[wider <= low + cwr_gridline_reach * step])
+        to <- min(wider[wider >= top - cwr_gridline_reach * step])
+        breaks <- wider[wider >= from & wider <= to]
+        plot <- plot + expand_limits(y = range(breaks))
+        y_range <- range(c(y_range, breaks))
+      }
+    }
 
     # Panels with a y scale each (facets with scales = "free_y"), every one of
     # them cut: no panel's data or scale reaches zero, and each has two
@@ -409,6 +442,18 @@ ggplot_add.cwr_right_axis <- function(object, plot, ...) {
       # gridline is drawn in the baseline's colour, under the data (so it is
       # put first among the layers). The gridline's own width is kept.
       if (!base %in% breaks) y_scale$breaks <- sort(c(base, breaks))
+      # When no figure falls below the base, the base sits right on the x
+      # axis, as zero does on a chart from zero: the scale starts exactly at
+      # it, with no room below (Greg, 2026-11-10: "100 should sit right on the
+      # axis", fig-population-index on Census Trends). An index that dips
+      # under its base keeps the room it needs below.
+      if (bottom >= base) {
+        limits <- y_scale$limits
+        y_scale$limits <- if (is.numeric(limits)) c(base, limits[2]) else c(base, NA)
+        expand[1:2] <- 0
+        y_scale$expand <- expand
+        on_axis <- TRUE
+      }
       base_line <- geom_hline(
         yintercept = base,
         colour = calc_element("axis.line.x.bottom", theme_now)$colour,
@@ -423,6 +468,7 @@ ggplot_add.cwr_right_axis <- function(object, plot, ...) {
       expand[1:2] <- 0
       y_scale$expand <- expand
       if (!0 %in% breaks) y_scale$breaks <- sort(c(0, breaks))
+      on_axis <- TRUE
       cut_axis <- FALSE
     } else if (bottom < 0 && y_range[2] > 0) {
       # Crosses zero: make sure 0 is labelled
@@ -536,6 +582,20 @@ ggplot_add.cwr_right_axis <- function(object, plot, ...) {
         theme(axis.line.x.bottom = element_blank())
     }
 
+    # An axis that starts exactly at zero, or at an index's base, puts the
+    # points on it at the panel's very edge, where the panel would cut them in
+    # half (fig-population-index on Census Trends, 2026-11-10: the 1996 dots
+    # at 100). So the panel lets drawing run past its edges: the chart's own
+    # Cartesian coordinates again, same limits and expansion, clipping off. The
+    # data all lie inside the limits, so only the dots' far halves are drawn
+    # outside. (A flipped or other coordinate system is left alone.)
+    coords <- plot$coordinates
+    if (on_axis && identical(class(coords)[1], "CoordCartesian")) {
+      plot <- suppressMessages(plot + coord_cartesian(
+        xlim = coords$limits$x, ylim = coords$limits$y, expand = coords$expand, clip = "off"
+      ))
+    }
+
     built <- ggplot_build(plot)
   }
 
@@ -558,9 +618,15 @@ ggplot_add.cwr_right_axis <- function(object, plot, ...) {
     )
   }
 
-  number_width <- max(systemfonts::string_width(
-    numbers, family = cwr_font(), size = base_size * 0.8, res = 72
-  ))
+  # The widest number in points (1/72 in), as ragg draws it: cwr_text_mm()
+  # (chart_helpers.R) takes a ggplot2 text size in mm and returns mm.
+  # systemfonts::string_width() is not used: it matches "Inter" to the site's
+  # web-font subset in fonts/, which has no digits, and measures every
+  # character 7.9 pt wide - a decimal point as wide as a digit - so "1.7" was
+  # taken for 24 pt when ragg draws it nearer 16, and the panel ran past the
+  # image's right edge, cutting the numbers off (fig-shelter-cost-owners on
+  # Census Trends, 2026-11-13).
+  number_width <- max(cwr_text_mm(numbers, base_size * 0.8 / .pt)) * 72 / 25.4
 
   # ---- 3. Room for the numbers, and no more -----------------------------------
   # The room on the right, past the data's right end, is set to exactly what
@@ -664,6 +730,38 @@ ggplot_add.cwr_right_axis <- function(object, plot, ...) {
 }
 registerS3method("ggplot_add", "cwr_right_axis", ggplot_add.cwr_right_axis,
                  envir = asNamespace("ggplot2"))
+
+# cwr_right_axis() measures the chart as it stands when it is added: its
+# gridlines, its numbers' width, whether the axis is cut. Anything added after
+# it that moves the y axis - expand_limits(), new limits, a layer reaching past
+# the data - is drawn with measurements taken before it, so the numbers stop
+# lining up with the gridlines' ends and a cut axis can lose its zig-zag
+# (fig-income on Census Trends, 2026-11-10: expand_limits() added after the
+# page's ct_line() put a 100 out past the gridlines, with no zig-zag under
+# 50). cwr_figure() and cwr_interactive() call this before drawing: it builds
+# the finished chart and warns when its numbers are wider than the ones
+# cwr_right_axis() measured. The fix is in the chunk: add whatever moves the
+# axis before cwr_right_axis(), never after.
+cwr_check_right_axis <- function(plot, id) {
+  measured <- plot@meta$cwr_right_axis
+  if (is.null(measured) || isTRUE(plot@meta$cwr_right_axis_layer)) return(invisible(NULL))
+  numbers <- ggplot_build(plot)$layout$panel_params |>
+    map(\(panel) panel$y$get_labels()) |>
+    unlist() |>
+    purrr::discard(is.na)
+  if (length(numbers) == 0) return(invisible(NULL))
+  # measured as cwr_right_axis() measures them (above), in points
+  width <- max(cwr_text_mm(numbers, base_size * 0.8 / .pt)) * 72 / 25.4
+  if (width > measured + 0.5) {
+    cat(
+      "WARNING - ", id, ": the y axis numbers (", str_flatten_comma(unique(numbers)), ") are wider than ",
+      "cwr_right_axis() measured, so something added after it changed the axis. Add limits, ",
+      "expand_limits() and layers before cwr_right_axis(), not after.\n",
+      sep = "", file = stderr()
+    )
+  }
+  invisible(NULL)
+}
 
 # The phone version of a chart drawn with cwr_right_axis(). cwr_phone_theme()
 # moves right-axis numbers outside the panel, which is what older charts need;

@@ -56,6 +56,7 @@ cwr_interactive <- function(plot, id, alt, caption = NULL, number = NULL, part_o
 
   # Note keys in the title and subtitle match the numbered notes (chart_helpers.R)
   cwr_check_note_keys(plot, id)
+  cwr_check_right_axis(plot, id)
   # Numbers in the plot in the same units as their axis (figures.R)
   cwr_check_label_units(plot, id, "desktop")
 
@@ -84,6 +85,11 @@ cwr_interactive <- function(plot, id, alt, caption = NULL, number = NULL, part_o
   force(phone_height)
   height <- cwr_hold_plot_area(plot, width, height, cwr_min_plot_area)
   phone_height <- cwr_hold_plot_area(phone_plot, phone_width, phone_height, cwr_phone_min_plot_area)
+
+  # No gridlines too far apart on the page, each version measured on its own,
+  # as in cwr_figure() (cwr_fit_gridline_gaps(), figures.R)
+  plot <- cwr_fit_gridline_gaps(plot, width, height, 96, "desktop")
+  phone_plot <- cwr_fit_gridline_gaps(phone_plot, phone_width, phone_height, 96, "phone")
 
   # What every hover does: the tooltip in the house font on a white card, and
   # round points sharing the hovered data_id made visible. A line chart draws
@@ -190,7 +196,8 @@ cwr_interactive <- function(plot, id, alt, caption = NULL, number = NULL, part_o
   on.exit(restore_points(), add = TRUE)
   # `phone_gap` as in cwr_figure(): what cwr_gap() returns while the phone
   # version is drawn, for a gap written in data units (`nudge * cwr_gap()`)
-  phone_gap_option <- options(cwr.gap = phone_gap, cwr.phone = TRUE, cwr.text_scale = phone_text_scale)
+  phone_gap_option <- options(cwr.gap = phone_gap, cwr.phone = TRUE, cwr.text_scale = phone_text_scale,
+                               cwr.point_scale = phone_point_scale)
   line_labels$phone()
   cwr_set_panel_mm(phone_plot, phone_width, phone_height, 96)
   phone_widget <- make_widget(phone_plot, phone_width, phone_height, "phone")

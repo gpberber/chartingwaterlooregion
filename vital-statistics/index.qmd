@@ -578,11 +578,11 @@ Looking for a handy overview of employment, business activity, housing, populati
 
 The population and crime charts include data for the entire Region, but for all other charts, only data for the Kitchener-Cambridge-Waterloo census metropolitan area (CMA) is available. The CMA covers the Region excluding Wellesley Township. Wellesley contains only `r wellesley_share`% of the Region's population, so its exclusion from the data has no meaningful impact on the statistics in these charts. As such, the term "Region" is used throughout the charts on this page.
 
-All charts are interactive, so hovering over any line or bar shows a box with details of the underlying data point.
+All charts are interactive, so hovering over or tapping any line or bar shows a box with details of the underlying data point.
 
 See [Key terms](#key-terms) for definitions.
 
-Unless otherwise indicated, this legend applies to all charts on this page.
+This legend applies to all charts on this page that compare the Region to Ontario and Canada.
 
 ```{r}
 #| label: page-legend
@@ -1564,7 +1564,7 @@ cwr_interactive(
 
 ### Vacancy rate
 
-Too little of the data for studio apartments was reliable enough to report, so there is no chart for these units. 
+Too little of the data for studio apartments was reliable enough to report, so there is no chart for these units.
 
 ::: panel-tabset
 #### All units
@@ -2499,11 +2499,13 @@ cwr_interactive(
 ::: {#key-terms .callout-note collapse="true"}
 ## Key terms
 
+```{=html}
 <!-- The terms a reader needs to read the charts correctly, each with its official
      definition. The table is printed from the "Key terms" table in this page's
      README.md, so there is only ever one copy. Edit the definitions there. A term whose
      Definition cell is still empty is left out of the page, and the render warns until
      it is defined or deleted. -->
+```
 
 ```{r}
 #| label: key-terms
@@ -2512,18 +2514,22 @@ cwr_interactive(
 # Prints the key terms from this page's README.md - edit them there, not here
 cwr_key_terms_table("vital-statistics")
 ```
-
 :::
 
 ::: {#data-sources-and-reliability .callout-note collapse="true"}
 ## Data sources and reliability
 
+```{=html}
 <!-- Where the data came from, what was excluded and why, and any caveat a careful
      reader should know: write that here, above the tables. Neither table is written
      here - the chunks below print both straight out of this page's README.md. -->
+```
 
+```{=html}
 <!-- The notice the CMHC Licence Agreement for the Use of Data asks for on
      anything adapted from CMHC data (the housing starts and rental charts) -->
+```
+
 Adapted from Canada Mortgage and Housing Corporation, Starts and Completions Survey and Rental Market Survey, reference dates as shown on each chart. This does not constitute an endorsement by Canada Mortgage and Housing Corporation of this product.
 
 ### Sources
@@ -2547,7 +2553,6 @@ cwr_sources_table("vital-statistics")
 # not delete its row: write why in its "Left out of the post because" column.
 cwr_reliability_table("vital-statistics")
 ```
-
 :::
 
 ::: {.callout-note collapse="true"}

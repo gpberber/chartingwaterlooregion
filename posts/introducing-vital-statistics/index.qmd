@@ -2,7 +2,7 @@
 title: "Monitoring the Region's pulse with Vital Statistics"
 description: "A new page of regularly updated charts on employment, business activity, housing, population, and crime in Waterloo Region."
 date: "2026-09-29"
-categories: [Snapshot, Site news, Vital Statistics]   # first entry is the post type: Snapshot (under 5 min) or Deep dive; then 2 to 3 topics
+categories: [Site news, Vital Statistics]   # first entry is the post type: Snapshot (under 5 min), Deep dive or Site news; then 2 to 3 topics
 image: images/card.png   # the Vital Statistics link image, copied from vital-statistics/images/ (drawn by vital-statistics/R/make_card.R)
 draft: false
 ---

@@ -179,7 +179,7 @@ page_json_ld <- function(page, html, url, slug, is_post) {
     xml2::xml_text() |>
     str_trim() |>
     unique() |>
-    setdiff(c("Snapshot", "Deep dive"))   # the post type is not a topic
+    setdiff(c("Snapshot", "Deep dive", "Site news"))   # the post type is not a topic
   image <- meta_content(page, "og:image")
 
   # A post is an article and takes `headline`; a standing page is a page and

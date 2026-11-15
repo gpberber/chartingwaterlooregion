@@ -39,7 +39,7 @@ cwr_packages <- c(
 
   # Spatial and maps
   "sf", "units", "farver",   # farver: cwr_text_on_fill() in R/maps.R
-  "tongfen",   # tried for datasets/population-since-1971 (matching 1996 and 2021 census areas), not used now
+  "tongfen",   # datasets/census-profile: matched areas from 2006 on (tried and dropped for population-since-1971)
   "leaflet", "commonmark",   # street maps a reader can pan and hover, cwr_leaflet() in R/maps.R
 
   # Time series and text

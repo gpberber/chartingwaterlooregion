@@ -428,6 +428,361 @@ cwr_measure_panel <- function(plot, width, height, dpi, labels, panel = NULL) {
   )
 }
 
+# ---- Gridline gaps, measured on each drawing ---------------------------------------
+# No two gridlines further apart on the page than a set distance (cwr-charts
+# rule 4d, Greg 2026-11-14: "Some of the gaps between axis labels on the
+# dumbbells are quite large"). Measured on each drawn version, since the phone's
+# panel is less than half as wide as the desktop's: gridlines 5.7 cm apart on a
+# desktop dumbbell were 2.4 cm apart on the phone. The value axis is the one
+# checked: x on a chart whose y axis is categories (dumbbells, lollipops,
+# horizontal bars), y on any other. A time axis is never given extra steps -
+# its breaks are the periods the data report (rule 4b) - and nor are maps or
+# charts of several panels.
+#
+# The largest gap allowed, in cm, by version and axis. Change them here and
+# nowhere else.
+cwr_max_gridline_gap <- list(
+  desktop = c(x = 3, y = 2.5),
+  phone = c(x = 2, y = 2)
+)
+# The smallest: on x, the clear space between neighbouring numbers, in mm (the
+# same 3.5 mm the phone's two-digit years need, cwr_year_labels); on y, the
+# gap itself, in cm, so a number never crowds the gridline above it
+cwr_min_label_space <- 3.5
+cwr_min_gridline_gap_y <- 1.0
+
+# Gives a chart finer gridlines where its gaps are too wide on the version
+# about to be drawn (`version` "desktop" or "phone", at `width` x `height` in).
+# The new step is the coarsest of the usual round steps (1, 2, 2.5 and 5
+# times a power of ten) that
+#   - is under the largest gap, with numbers that stay clear of each other
+#     (x) or a gap of at least cwr_min_gridline_gap_y (y);
+#   - keeps the axis's first and last gridlines, zero, and any reference line
+#     (an index's 100) on the grid, so a cut axis's zig-zag, a dumbbell's
+#     start and an index's black line stay where they were;
+#   - prints numbers that step evenly: a 2.5 step under whole-number labels
+#     reads "2, 5, 8", so it is refused and 2 used instead;
+#   - leaves no data more than a quarter of a step past the outermost
+#     gridline (rule 6a, cwr_gridline_reach): another gridline is added
+#     beyond data that run further, the panel and any line drawn to its old
+#     end (a dumbbell's faint row lines) reaching out to it.
+# When no step under the largest gap keeps the numbers clear, the finest that
+# does is used, and if none does, the chart is left as it is: readable numbers
+# come first. A chart whose numbers grow wider (12.5 among 10, 15, 20) has the
+# room for its right-hand numbers set again (cwr_right_axis()).
+#
+# A chart read by position rather than length - a dumbbell, an arrow chart, a
+# dot with its interval - may mark its plot with cwr_range_start() (below).
+# Its axis then starts by the house rule (cwr-charts rule 6e, Greg 2026-11-14)
+# at the highest gridline at least half a step below the lowest point, worked
+# out for the step finally drawn on each version, and may move up as well as
+# down. Each version follows the rule for its own gridlines, so a phone with
+# coarser gridlines may start lower than the desktop (Greg, 2026-11-14: the
+# charts must follow the rule as written).
+cwr_fit_gridline_gaps <- function(plot, width, height, dpi, version) {
+  built <- ggplot_build(plot)
+  if (length(built$layout$panel_params) != 1) return(plot)
+  coords <- plot$coordinates
+  if (!inherits(coords, "CoordCartesian") || inherits(coords, c("CoordFlip", "CoordSf"))) return(plot)
+  axis <- if (inherits(built$layout$panel_scales_y[[1]], "ScaleDiscrete")) "x" else "y"
+  scale_built <- built$layout[[str_c("panel_scales_", axis)]][[1]]
+  if (!inherits(scale_built, "ScaleContinuous") ||
+      inherits(scale_built, c("ScaleContinuousDate", "ScaleContinuousDatetime"))) return(plot)
+
+  # The gridlines drawn now: evenly spaced, two at least
+  params <- built$layout$panel_params[[1]][[axis]]
+  breaks <- sort(params$breaks[is.finite(params$breaks)])
+  if (length(breaks) < 2) return(plot)
+  step <- diff(breaks)[1]
+  if (any(abs(diff(breaks) - step) > step * 1e-6)) return(plot)
+
+  # Their gap on this version's page
+  range <- params$continuous_range
+  no_labels <- tibble(label = character(), fontface = character(), size = numeric(), family = character())
+  panel <- cwr_measure_panel(plot, width, height, dpi, no_labels, panel = 1)
+  size_mm <- if (axis == "x") panel$width_mm else panel$height_mm
+  max_mm <- cwr_max_gridline_gap[[version]][[axis]] * 10
+
+  # A start set by the rule (cwr_range_start()): only on a value x axis. An
+  # axis that starts at 0 is worked out again too: from 0 on scales' coarse
+  # step, it may start higher on the finer one drawn (no-credential shares
+  # from 10% start at 0 on a step of 10, at 5 on a step of 5)
+  auto <- axis == "x" && isTRUE(tryCatch(plot@meta$cwr_range_start, error = \(e) NULL))
+  # A start set by the rule always goes through the choice below, which also
+  # checks that its numbers step evenly (scales' own step of 2.5 under whole
+  # numbers read "18, 20, 22, 25, 28")
+  fits <- step * size_mm / diff(range) <= max_mm + 0.05
+  if (fits && !auto) return(plot)
+
+  # The data's extent along the axis: text, blank layers, annotations and
+  # lines across the panel left out, as cwr_data_extent() does
+  skip <- c("GeomText", "GeomLabel", "GeomShadowText", "GeomTextRepel", "GeomLabelRepel",
+            "GeomBlank", "GeomCustomAnn", "GeomCwrCutMarks", "GeomSegment", "GeomHline", "GeomVline")
+  columns <- if (axis == "x") c("x", "xmin", "xmax") else c("y", "ymin", "ymax")
+  # On a range-based axis (cwr_range_start()) the segments are data too - an
+  # arrow chart's arrows, a dumbbell's joining lines - all but the faint row
+  # lines that run from the axis's start
+  auto_start <- auto
+  values <- map2(plot$layers, built$data, \(layer, data) {
+    data_segment <- auto_start && inherits(layer$geom, "GeomSegment") && "x" %in% names(data) &&
+      !isTRUE(all(abs(as.numeric(data$x) - min(breaks)) < step * 1e-6))
+    if (inherits(layer$geom, skip) && !data_segment) return(NULL)
+    columns <- if (data_segment) c(columns, "xend") else columns
+    unlist(map(intersect(columns, names(data)), \(column) suppressWarnings(as.numeric(data[[column]]))))
+  }) |>
+    unlist()
+  values <- values[is.finite(values)]
+  top <- if (length(values) > 0) max(values) else NA_real_
+  bottom <- if (length(values) > 0) min(values) else NA_real_
+  if (!is.finite(bottom)) auto <- FALSE
+
+  # What must stay on the grid: the first and last gridlines, zero, and a
+  # reference line drawn on a gridline (an index chart's base)
+  first <- min(breaks)
+  last <- max(breaks)
+  lines_at <- map2(plot$layers, built$data, \(layer, data) {
+    column <- if (axis == "x") "xintercept" else "yintercept"
+    if (inherits(layer$geom, c("GeomHline", "GeomVline")) && column %in% names(data)) as.numeric(data[[column]])
+  }) |>
+    unlist()
+  anchors <- unique(c(first, last, breaks[abs(breaks) < step * 1e-6],
+                      breaks[map_lgl(breaks, \(b) any(abs(lines_at - b) < step * 1e-6))]))
+  whole <- \(v) abs(v - round(v)) < 1e-6
+
+  # The axis numbers' size, for measuring them (ggplot2's text size is in mm)
+  position <- scale_built$position
+  number_size <- calc_element(str_c("axis.text.", axis, ".", position), complete_theme(plot$theme))$size / .pt
+
+  # One candidate step, worked out in full; NULL if it cannot be used. On a
+  # chart whose y axis is categories, the first gridline may move down to a
+  # multiple of the step (a dumbbell from 55 with a step of 2 starts at 54,
+  # rule 6e allowing any gridline as its start); on a y axis it stays put,
+  # since a cut axis's zig-zag sits under it. The last gridline is the first
+  # on the new grid that the data do not run more than a quarter of a step
+  # past (rule 6a), at or beyond the old one. A start set by the rule is
+  # worked out again for the step (cwr_range_start()).
+  try_step <- function(s) {
+    start <- if (auto) {
+      cwr_range_start(bottom, s)
+    } else if (axis == "x") {
+      floor(first / s + 1e-9) * s
+    } else {
+      first
+    }
+    fixed <- setdiff(anchors, c(first, last))
+    if (!all(whole((fixed - start) / s))) return(NULL)
+    if (is.finite(bottom) && bottom < start - cwr_gridline_reach * s - 1e-9) return(NULL)
+    # On x the grid ends at the first gridline the data do not run more than
+    # a quarter of a step past, as a dumbbell's own does (rule 4c), even
+    # short of the old last one (20 to 45 by 5 becomes 20 to 44 by 2 for data
+    # reaching 42.5); on y it reaches the old last gridline at least, since
+    # cwr_right_axis() has already stretched the panel to it
+    end <- if (axis == "x" && is.finite(top)) {
+      start + s * max(1, ceiling((top - cwr_gridline_reach * s - start) / s - 1e-9))
+    } else {
+      start + s * ceiling((last - start) / s - 1e-9)
+    }
+    while (is.finite(top) && top > end + cwr_gridline_reach * s + 1e-9) end <- end + s
+    new <- start + s * seq(0, round((end - start) / s))
+    new <- round(new, 10)
+    labels <- as.character(scale_built$get_labels(new))
+    numbers <- readr::parse_number(str_replace_all(labels, "−", "-"))
+    if (anyDuplicated(labels) > 0 || anyNA(numbers)) return(NULL)
+    if (any(abs(diff(numbers) - diff(numbers)[1]) > 1e-6 * max(abs(numbers), 1))) return(NULL)
+    gap_mm <- s * size_mm / (max(range[2], max(new)) - min(range[1], min(new)))
+    clear <- if (axis == "x") {
+      widths <- cwr_text_mm(labels, number_size)
+      min(gap_mm - (head(widths, -1) + tail(widths, -1)) / 2) >= cwr_min_label_space
+    } else {
+      gap_mm >= cwr_min_gridline_gap_y * 10
+    }
+    if (!clear) return(NULL)
+    list(breaks = new, gap_mm = gap_mm, labels = labels)
+  }
+
+  # The round steps finer than the present one, coarsest first (none under
+  # 3 mm, which no axis could label)
+  nice <- sort(unique(as.vector(outer(c(1, 2, 2.5, 5), 10^(-6:9)))), decreasing = TRUE)
+  # A range-based axis (cwr_range_start()) tries more:
+  #   - its present step, with a new start, even one outside the round steps
+  #     (scales' own choice of 4);
+  #   - coarser steps too, up to five times as wide, where its numbers would
+  #     otherwise crowd a narrow panel (a phone's beside a column of boxed
+  #     values) - the choice below still keeps every gap under the largest;
+  # and leaves out steps of 2.5: from a start the rule picks, they read
+  # "57.5, 60.0, 62.5", where 2 reads "58, 60, 62".
+  readable <- \(steps) {
+    steps <- sort(unique(steps), decreasing = TRUE)
+    steps[steps * size_mm / diff(range) >= 3]
+  }
+  if (auto) {
+    nice_auto <- nice[!whole(log10(nice / 2.5))]
+    candidates <- readable(c(step, nice_auto[nice_auto < step]))
+    usable <- compact(map(candidates, try_step))
+    # coarser steps only where none of these keeps the numbers clear
+    if (length(usable) == 0) {
+      coarser <- readable(nice_auto[nice_auto > step & nice_auto <= step * 5 * (1 + 1e-9)])
+      usable <- compact(map(coarser, try_step))
+    }
+  } else {
+    candidates <- readable(nice[nice < step * (1 - 1e-9)])
+    usable <- compact(map(candidates, try_step))
+  }
+  if (length(usable) == 0) return(plot)
+  within <- keep(usable, \(u) u$gap_mm <= max_mm + 0.05)
+  chosen <- if (length(within) > 0) within[[1]] else usable[[length(usable)]]
+  new <- chosen$breaks
+
+  # The new gridlines, and the panel reaching out to any new first or last
+  # one. A chart with set limits (a dumbbell's run from its first gridline to
+  # its last, rule 4c) has them moved; any other has the panel stretched.
+  scale <- plot$scales$get_scales(axis)
+  scale <- if (is.null(scale)) scale_built$clone() else scale$clone()
+  scale$breaks <- new
+  set_limits <- is.numeric(scale$limits) && all(is.finite(scale$limits))
+  old_limits <- if (set_limits) scale$limits else NULL
+  if (set_limits) {
+    # A panel that ended at its last gridline or its last dot (a dumbbell's,
+    # rule 4c) ends at the new ones; one set wider on purpose (room for a
+    # label past a bar) keeps its end, reaching any gridline beyond it
+    fitted_end <- abs(old_limits[2] - last) < 1e-9 || (is.finite(top) && abs(old_limits[2] - top) < 1e-9)
+    upper <- if (fitted_end) max(max(new), top, na.rm = TRUE) else max(old_limits[2], max(new))
+    # (a start set by the rule may move up, the panel with it)
+    scale$limits <- c(if (auto) min(new) else min(old_limits[1], min(new)), upper)
+  }
+  # A cut y axis keeps half a step of room under its lowest gridline for the
+  # zig-zag (rule 6a): half the new step, not the old one
+  if (axis == "y" && first > 0 && range[1] < first - 1e-9) {
+    limits <- if (is.numeric(scale$limits)) scale$limits else c(NA_real_, NA_real_)
+    limits[1] <- first - diff(new[1:2]) / 2
+    scale$limits <- limits
+  }
+  plot <- suppressMessages(plot + scale)
+  if (!set_limits && (max(new) > last + 1e-9 || min(new) < first - 1e-9)) {
+    plot <- plot + do.call(expand_limits, set_names(list(range(new)), axis))
+  }
+
+  # Lines drawn from the panel's old start or to its old end (a dumbbell's
+  # faint row lines, which run from its first gridline to its last, rule 4c)
+  # are drawn from the new start and to the new end. Layers are shared with
+  # the other version, so such a layer is replaced by a child of it with the
+  # new ends set, leaving the original as it was.
+  if (set_limits && axis == "x" && !identical(old_limits, scale$limits)) {
+    plot$layers <- map2(plot$layers, built$data, \(layer, data) {
+      if (!inherits(layer$geom, "GeomSegment") || !all(c("x", "xend") %in% names(data))) return(layer)
+      # (isTRUE: a layer with a missing end is not one of these)
+      at_start <- isTRUE(all(abs(as.numeric(data$x) - old_limits[1]) < 1e-9))
+      at_end <- isTRUE(all(abs(as.numeric(data$xend) - old_limits[2]) < 1e-9))
+      if (!at_start && !at_end) return(layer)
+      child <- ggproto(NULL, layer)
+      params <- layer$aes_params
+      if (at_start) params$x <- scale$limits[1]
+      if (at_end) params$xend <- scale$limits[2]
+      child$aes_params <- params
+      child
+    })
+  }
+
+  # A range-based axis has its black line at zero only when it starts there
+  # (rule 6e): one moved up from 0 loses the line, one moved down to 0 gains it
+  if (auto) {
+    is_zero_line <- map2_lgl(plot$layers, built$data, \(layer, data) {
+      inherits(layer$geom, "GeomVline") && "xintercept" %in% names(data) &&
+        isTRUE(all(abs(as.numeric(data$xintercept)) < step * 1e-6))
+    })
+    if (min(new) > 1e-9 && any(is_zero_line)) plot$layers <- plot$layers[!is_zero_line]
+    if (abs(min(new)) < 1e-9 && !any(is_zero_line)) {
+      # first, so the points are drawn over it
+      plot$layers <- c(list(geom_vline(xintercept = 0, colour = "black", linewidth = 0.5)), plot$layers)
+    }
+  }
+
+  # Wider right-hand numbers need more room (cwr_right_axis(), right_axis.R)
+  measured <- tryCatch(plot@meta$cwr_right_axis, error = \(e) NULL)
+  if (axis == "y" && !is.null(measured) && !isTRUE(plot@meta$cwr_right_axis_layer)) {
+    shown <- chosen$labels[!is.na(chosen$labels) & chosen$labels != ""]
+    number_width <- max(cwr_text_mm(shown, base_size * 0.8 / .pt)) * 72 / 25.4
+    if (number_width > measured + 0.5) {
+      plot@meta$cwr_right_axis <- number_width
+      if (version == "phone") {
+        plot <- cwr_phone_right_axis(plot, width)
+      } else {
+        plot_margin <- calc_element("plot.margin", complete_theme(plot$theme))
+        panel_width <- width * 72 - as.numeric(plot_margin[2]) - as.numeric(plot_margin[4])
+        has_points <- plot$layers |>
+          map_lgl(\(layer) inherits(layer$geom, "GeomPoint") && !identical(layer$aes_params$alpha, 0)) |>
+          any()
+        plot <- cwr_fit_right_room(plot, ggplot_build(plot), number_width + 4 + (if (has_points) 3 else 0), panel_width)
+        plot <- plot + theme(axis.text.y.right = element_text(margin = margin(r = 0, l = -number_width)))
+      }
+    }
+  }
+  plot
+}
+
+# ---- Where a range-based axis starts ------------------------------------------------
+# A chart read by the position of its points rather than the length of a bar -
+# a dumbbell, an arrow chart, a dot with its interval - need not start at zero
+# (cwr-charts rule 6e). Its axis starts at the highest gridline at least half a
+# step below the lowest point, so no point sits on or just past the first
+# gridline: 60.2 with gridlines every 2 starts at 58, not 60 (Greg,
+# 2026-11-14). Never below zero when every point is at or above it: a lowest
+# point less than half a step above zero starts the axis at 0, where its black
+# line stands. (Points below zero - a fall - start the axis below it, zero
+# staying on the grid.)
+#
+# Three ways to call it:
+#   - with numbers, cwr_range_start(lowest, step), it returns the start;
+#   - with nothing, `+ cwr_range_start()` in a chart's chain marks the plot,
+#     so cwr_figure() and cwr_interactive() work the start out again for the
+#     step each version finally draws (rule 4d can give the desktop finer
+#     gridlines), each version by its own gridlines;
+#   - with a plot, cwr_range_start(p) marks it the same way.
+# A marked plot's x scale must start at its first gridline: limits from it,
+# with breaks from cwr_range_breaks() (below). An axis from 0 is worked out
+# again too, and loses its black zero line if it moves up (or gains one if it
+# moves down to 0).
+cwr_range_start <- function(lowest = NULL, step = NULL) {
+  if (is.null(lowest)) return(structure(list(), class = "cwr_range_start_mark"))
+  if (is_ggplot(lowest)) {
+    lowest@meta$cwr_range_start <- TRUE
+    return(lowest)
+  }
+  start <- floor((lowest - step / 2) / step + 1e-9) * step
+  if (lowest >= 0) max(0, start) else start
+}
+
+# What `+ cwr_range_start()` does: marks the plot it is added to. (ggplot2
+# finds the method by the marker's class; registered with ggplot2, since this
+# file is sourced rather than loaded as a package.)
+ggplot_add.cwr_range_start_mark <- function(object, plot, ...) {
+  plot@meta$cwr_range_start <- TRUE
+  plot
+}
+registerS3method("ggplot_add", "cwr_range_start_mark", ggplot_add.cwr_range_start_mark,
+                 envir = asNamespace("ggplot2"))
+
+# The gridlines of a range-based axis, for a template's
+# scale_x_continuous(breaks = ): from the house rule's start
+# (cwr_range_start()) to the first gridline the largest value does not run
+# more than a quarter of a step past (rule 6a, cwr_gridline_reach), a step
+# apart. `values` are every number drawn along the axis (both ends of a
+# dumbbell or arrow, an interval's bounds). `step` is scales' own choice for
+# their range unless given; cwr_figure() makes it finer where rule 4d asks.
+cwr_range_breaks <- function(values, step = NULL) {
+  values <- values[is.finite(values)]
+  lowest <- min(values)
+  highest <- max(values)
+  # scales' own choice of step, from 1, 2, 4 and 5 times a power of ten: its
+  # 2.5 (and 3) would start the axis on 57.5 and read "57.5, 60.0, 62.5".
+  # (purrr::discard(): scales has a discard() of its own)
+  step <- step %||% (extended_breaks(Q = c(1, 5, 2, 4))(c(lowest, highest)) |>
+                       purrr::discard(is.na) |> sort() |> diff() |> first())
+  start <- cwr_range_start(lowest, step)
+  end <- start + step * max(1, ceiling((highest - cwr_gridline_reach * step - start) / step - 1e-9))
+  round(seq(start, end, by = step), 10)
+}
+
 # ---- Bar labels measured against each drawing ------------------------------------
 # cwr_fits_inside() (chart_helpers.R) needs to know how many millimetres one
 # data unit takes on the page, across and up, in the version being drawn. This
@@ -440,7 +795,7 @@ cwr_set_panel_mm <- function(plot, width, height, dpi) {
   asks <- c(list(plot$mapping), map(plot$layers, "mapping")) |>
     unlist() |>
     map_chr(rlang::quo_text) |>
-    str_detect("cwr_fits_inside") |>
+    str_detect("cwr_fits_inside|cwr_points_overlap") |>
     any()
   if (!asks) return(options(cwr.panel_mm = NULL))
   no_labels <- tibble(label = character(), fontface = character(), size = numeric(), family = character())
@@ -1140,6 +1495,7 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
 
   # Note keys in the title and subtitle match the numbered notes (chart_helpers.R)
   cwr_check_note_keys(plot, id)
+  cwr_check_right_axis(plot, id)
 
   # Leader lines for value labels that need one (cwr_add_point_leaders() above)
   plot <- cwr_add_point_leaders(plot)
@@ -1237,6 +1593,12 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
   height <- cwr_hold_plot_area(desktop_plot, width, height, cwr_min_plot_area, dpi)
   phone_height <- cwr_hold_plot_area(phone_plot, phone_width, phone_height, cwr_phone_min_plot_area, dpi)
 
+  # No gridlines too far apart on the page, each version measured on its own
+  # (cwr_fit_gridline_gaps() above); before the labels are placed, since they
+  # are placed against the gridlines drawn
+  desktop_plot <- cwr_fit_gridline_gaps(desktop_plot, width, height, dpi, "desktop")
+  phone_plot <- cwr_fit_gridline_gaps(phone_plot, phone_width, phone_height, dpi, "phone")
+
   # Deeper rows (wrapped names, above) would draw thicker bars, since a bar's
   # thickness is a share of its row. Thin them by the same factor, in place,
   # the way the phone text is shrunk below: a bar's `width`, a tile's `height`.
@@ -1312,7 +1674,8 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
   # setting the option here reaches it. cwr.phone does the same for
   # cwr_on_phone(), for text that differs on the phone (a label wrapped), and
   # cwr.text_scale tells cwr_fits_inside() how much smaller the text is drawn.
-  phone_gap_option <- options(cwr.gap = phone_gap, cwr.phone = TRUE, cwr.text_scale = phone_text_scale)
+  phone_gap_option <- options(cwr.gap = phone_gap, cwr.phone = TRUE, cwr.text_scale = phone_text_scale,
+                               cwr.point_scale = phone_point_scale)
   phone_out <- cwr_even_heading_gaps(phone_plot, phone_width, phone_height, dpi)
   cwr_set_panel_mm(phone_out$plot, phone_width, phone_out$height, dpi)
   ggsave(phone_file, phone_out$plot, width = phone_width, height = phone_out$height,

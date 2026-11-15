@@ -1,0 +1,42 @@
+---
+title: "Census trends in Waterloo Region"
+description: "An overview of demographic, economic, and housing trends and changes in Waterloo Region using census data going back to 1996."
+date: "2026-11-14"
+categories: [Site news, Census]   # first entry is the post type: Snapshot (under 5 min), Deep dive or Site news; then 2 to 3 topics
+image: images/card.png   # the Census Trends link image, copied from census-trends/images/ (drawn by census-trends/R/make_card.R)
+draft: false
+---
+
+```{=html}
+<!-- An announcement, not an analysis: no data, charts or R code, so the post
+     template's data sections (Key terms, Data sources and reliability,
+     Reproducibility) are left out. With no chart PNG, R/seo_post_render.R keeps
+     images/card.png, already 1200 x 630, as the sharing picture. -->
+```
+
+[![](images/card.png){fig-alt="The ten sections of the Census Trends page - Population, Age, Homeownership, Immigration, Language, Income, Dwellings, Education, Households and Shelter costs - over faded lines of population growth since 1996 for Waterloo Region, Ontario and Canada" style="aspect-ratio: 1200 / 560; object-fit: cover; object-position: bottom;"}](../../census-trends/index.qmd)
+
+```{=html}
+<!-- The style above shows the card without the top 70 of its 630 pixel rows,
+     which are blank, so it sits closer to the author line; the file itself
+     stays 1200 x 630 for link previews. -->
+```
+
+Check out the new [Census Trends](../../census-trends/index.qmd) page for a selective overview of how the Region has changed since 1996. It draws on census data from 2021, 2016, 2006, and 1996 to create a collection of interactive charts that illustrate how key demographic, economic, and housing variables have changed in the Region over those years. Within each section of the page are a set of charts comparing the Region to Ontario and Canada and a set comparing the Region to its cities and townships. A map in each section allows you to see how one key variable differs across "neighbourhoods" (dissemination or enumeration areas in census-speak) throughout the Region. As Statistics Canada releases matching data from the 2026 census, the charts and maps will be updated with the most recent figures. You can reach the page at any time by clicking **Census Trends** in the menu at the top of every page.
+
+## What trends and changes does it report?
+
+The page tracks how the Region has changed since 1996 in ten areas:
+
+- **Population:** the number of residents, how fast it has grown, and how densely it is settled
+- **Age:** the shares of children, working-age adults and seniors, and the median age
+- **Households:** household size, people living alone, and couples without children at home
+- **Dwellings:** the shares of apartments and single-detached houses, and the share of homes with no usual residents
+- **Homeownership:** the shares of households that own and rent their home
+- **Language:** the shares of people whose mother tongue, and whose language spoken most often at home, is neither English nor French
+- **Immigration:** the shares of immigrants, non-immigrants and non-permanent residents
+- **Income:** median household income and how fast it has grown
+- **Educational attainment:** the highest certificate, diploma or degree people hold, from none to university
+- **Shelter costs:** the share of households spending 30% or more of their income on shelter, and average monthly costs for owners and renters
+
+Some of these statistics will be analyzed in more detail in posts of their own. If there's a variable you'd like to see added, email me at [greg\@chartingwaterlooregion.ca](mailto:greg@chartingwaterlooregion.ca).
