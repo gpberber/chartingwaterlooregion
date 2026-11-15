@@ -220,10 +220,10 @@ cwr_join_source_items <- function(items) {
 }
 
 # ---- The post's key terms ------------------------------------------------------
-# The README's "## Key terms" table defines the terms used in the main body of
-# the post's charts - segment, legend, panel, axis and direct labels - and
+# The README's "## Key terms" table defines the terms used in a chart's title,
+# subtitle or main body - segment, legend, panel, axis and direct labels - and
 # nothing else: no statistical terms, no census geography terms, nothing found
-# only in a title, note or the prose (Greg, 2026-09-22; he asks for any term he
+# only in a note or the prose (Greg, 2026-09-22; he asks for any term he
 # wants added). It has two columns, Term and Definition. Definitions are
 # the source's own, quoted from the table's metadata, the census dictionary or
 # other official documentation, with the source named in brackets at the end;

@@ -20,6 +20,7 @@
 *_cache/
 **/*_files/
 **/*.quarto_ipynb
+**/*.knit.md
 
 # ---- Data ----
 # Raw inputs are never committed. Each post's R/01_get_data.R re-creates them

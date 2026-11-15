@@ -5,7 +5,7 @@ image: images/card.png   # the link image, drawn by R/make_card.R
 draft: false
 # The page's last publish date, shown under the description as "Last updated".
 # /publish sets it to the day it publishes this page; there is no need to type it.
-date-modified: 2026-11-14
+date-modified: 2026-11-15
 language:
   title-block-modified: "Last updated"   # Quarto's label is "Modified"; this page only
 body-classes: census-trends
@@ -893,7 +893,7 @@ ct_map_tabs <- function(maps, years, label) {
 
 In anticipation of the 2026 census data that will begin rolling out soon, the Census Trends page compiles a selection of charts and maps using data from the 2021, 2016, 2006, and 1996 censuses. They provide a 25-year overview of trends and changes in various demographic, economic, and housing variables at the local, provincial, and national levels. As matching 2026 data becomes available, I will replace the 2021 data to provide an up-to-date picture of trends and changes over the past 30 years.
 
-The first set of charts in each section reports the Region's trends versus Ontario's and Canada's to provide insight into how things have changed locally compared to our home province and the nation overall. The second set compares the 1996 (or 2006) and 2021 numbers for the Region and its seven cities/townships to provide a glimpse of changes and differences across the Region. The final set in each section contains maps of one key variable for each year (from 2006 for shelter costs) and for each dissemination/enumeration area in the Region (census tracts and whole townships for 1996 income). These maps provide detailed pictures of how each variable differs across "neighbourhoods" and time. 
+The first set of charts in each section reports the Region's trends versus Ontario's and Canada's to provide insight into how things have changed locally compared to our home province and the nation overall. The second set compares the 1996 and 2021 numbers for the Region and its seven cities/townships to provide a glimpse of changes and differences across the Region. The final set in each section contains maps of one key variable for each year and for each dissemination/enumeration area in the Region. These maps provide detailed pictures of how each variable differs across "neighbourhoods" and time and allows you to see how your home area compares to all others. (A few charts do not have available data for 1996 or at the dissemination/enumeration level, so they present data for 2006 onward or at the finest level available.)
 
 All charts are interactive, so hovering over or tapping any line, point, or map area shows a box with details of the underlying data.
 

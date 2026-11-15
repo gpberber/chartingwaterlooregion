@@ -117,7 +117,7 @@ cwr_share_se <- function(x, se_x, y, se_y) {
 # 100), the count behind it in `count_col`, and the share's standard error
 # `se_p` (as a proportion, from cwr_share_se()), and drops `se_p`:
 #   percent_lower, percent_upper  the 95% interval (step 3 above); NA for a
-#                                 share of zero, which has none
+#                                 share of zero or of 100%, which has none
 #   cv                            coefficient of variation; NA for zero
 #   quality                       "E" or "F" on Statistics Canada's survey
 #                                 scale, NA when the share is fine to use
@@ -127,8 +127,11 @@ cwr_add_share_ci <- function(data, count_col) {
   data |>
     mutate(
       p = percent / 100,
-      # Effective sample size; infinite (so no interval) for a zero share
-      n_eff = if_else(se_p > 0, p * (1 - p) / se_p^2, NA_real_),
+      # Effective sample size. A share of zero has none (its standard error is
+      # zero), and neither has a share of 100%: p(1 - p) is zero there, so the
+      # size came out as zero and the interval as 0 / 0, which R writes NaN.
+      # Both get no interval (NA) instead.
+      n_eff = if_else(se_p > 0 & p > 0 & p < 1, p * (1 - p) / se_p^2, NA_real_),
       centre = (p + t^2 / (2 * n_eff)) / (1 + t^2 / n_eff),
       half = t / (1 + t^2 / n_eff) * sqrt(p * (1 - p) / n_eff + t^2 / (4 * n_eff^2)),
       percent_lower = (centre - half) * 100,

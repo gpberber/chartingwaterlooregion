@@ -127,8 +127,10 @@ cwr_dictionary_generated <- function(slug) {
 # ---- Check and assemble the dictionary --------------------------------------
 # Stops if any column in the data has no row in dictionary.csv; warns about
 # rows in dictionary.csv that match no column (a renamed or dropped column).
-cwr_dictionary_check <- function(slug) {
-  generated <- cwr_dictionary_generated(slug)
+#
+# `generated` is the column list read from the tables. A caller that already
+# has it passes it in, so the tables are not read from disk a second time.
+cwr_dictionary_check <- function(slug, generated = cwr_dictionary_generated(slug)) {
   entries <- cwr_dictionary_entries(slug)
   missing <- anti_join(generated, entries, by = c("table", "column"))
   extra <- anti_join(entries, generated, by = c("table", "column"))
@@ -159,8 +161,10 @@ cwr_dictionary_check <- function(slug) {
 }
 
 cwr_dictionary <- function(slug) {
-  cwr_dictionary_check(slug)
-  cwr_dictionary_generated(slug) |>
+  # Read the tables once, for the check and for the dictionary itself
+  generated <- cwr_dictionary_generated(slug)
+  cwr_dictionary_check(slug, generated)
+  generated |>
     left_join(cwr_dictionary_entries(slug), by = c("table", "column")) |>
     select(table, column, type, description, units, example)
 }
@@ -198,13 +202,16 @@ cwr_dictionary_markdown <- function(dictionary) {
 # Everything from that heading to the next `## ` heading is replaced, so the
 # section can sit anywhere in the file and the rest of the README is untouched.
 # If the heading is not there yet, the section is added at the end.
-cwr_dictionary_readme <- function(slug) {
+#
+# `dictionary` is the finished dictionary. cwr_data_bundle() passes the one it
+# has already built, so the README and the zip are written from the same copy
+# and the tables are not read again.
+cwr_dictionary_readme <- function(slug, dictionary = cwr_dictionary(slug)) {
   path <- here("posts", slug, "README.md")
   if (!file.exists(path)) {
     stop("No README.md for post '", slug, "' at ", path, call. = FALSE)
   }
 
-  dictionary <- cwr_dictionary(slug)
   section <- c(
     "## Data dictionary",
     "",
@@ -277,7 +284,7 @@ cwr_data_bundle <- function(slug, version = 1, excel = TRUE, upload = TRUE) {
   # Refresh the README's dictionary section from the same data that is about to
   # go into the zip, so the two copies are built from one source in one step and
   # cannot describe different columns.
-  cwr_dictionary_readme(slug)
+  cwr_dictionary_readme(slug, dictionary)
   meta <- rmarkdown::yaml_front_matter(here("posts", slug, "index.qmd"))
   title <- meta$title
   post_url <- paste0("https://chartingwaterlooregion.ca/posts/", slug, "/")

@@ -14,8 +14,9 @@
 # is never asked to install something for nothing: readxl, openxlsx, pdftools,
 # changepoint, segmented and prophet went that way on 2026-09-26, with the
 # phone-queues post they belonged to. Tools only this repository's author runs
-# are not listed either - rmapshaper, used by _dev/logo/make_logo.R to build the
-# logo, is the only one.
+# are not listed either. (rmapshaper used to be the one example, when only
+# _dev/logo/make_logo.R used it; the census-profile dataset, which is public,
+# now needs it too, so it is in the list.)
 # ---------------------------------------------------------------------------
 
 cwr_packages <- c(
@@ -24,6 +25,7 @@ cwr_packages <- c(
   "janitor", "conflicted", "prismatic", "systemfonts", "ragg", "png",
   "ggiraph", "gdtools", "htmltools",   # interactive charts, cwr_interactive()
   "ggh4x",   # facets with an axis on every panel and panels sized to their rows (nd-population-forecast; once kwc-da-pop-changes)
+  "gtable", "rlang",   # called by name in R/figures.R and R/maps.R (both arrive with ggplot2, listed so the list is complete)
 
   # Rendering and publishing
   "quarto", "rmarkdown", "knitr", "sessioninfo", "gh", "httr2",
@@ -40,16 +42,19 @@ cwr_packages <- c(
   # Spatial and maps
   "sf", "units", "farver",   # farver: cwr_text_on_fill() in R/maps.R
   "tongfen",   # datasets/census-profile: matched areas from 2006 on (tried and dropped for population-since-1971)
-  "leaflet", "commonmark",   # street maps a reader can pan and hover, cwr_leaflet() in R/maps.R
+  "leaflet", "commonmark", "htmlwidgets",   # street maps a reader can pan and hover, cwr_leaflet() in R/maps.R
+  "rmapshaper",   # datasets/census-profile/R/02_clean_data.R thins the map outlines with it
 
   # Time series and text
   "broom", "slider", "tidytext",
 
-  # Shiny posts
-  "shiny", "rsconnect",
+  # Used by the crime dataset's 00_setup.R
+  "pacman"
 
-  # Used by the crime dataset: 00_setup.R and the memory checks in 02_clean_data.R
-  "pacman", "lobstr"
+  # Not listed until something uses them, by the rule above: shiny and
+  # rsconnect (no post has an app yet; /shiny-post adds them with the first
+  # one) and lobstr (named only in a comment in the crime dataset's
+  # 02_clean_data.R, as a memory check to run by hand). Taken out 2026-11-15.
 )
 
 # Install any package in the list that is not already installed.

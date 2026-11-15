@@ -294,6 +294,7 @@ cwr_quality_flags <- function(data, table, notes = NULL, log = NULL,
     character()
   }
   removed <- 0
+  removed_flags <- character()   # the flags that actually took a figure away
 
   for (col in flag_cols) {
     hit <- !is.na(data[[col]]) & str_trim(data[[col]]) %in% never_use
@@ -307,14 +308,19 @@ cwr_quality_flags <- function(data, table, notes = NULL, log = NULL,
     }
     # Counted on the first target only: val_norm is a copy of the same figure
     first <- match(targets[1], cols)
-    removed <- removed + sum(hit & !is.na(original[[first]]) & original[[first]] != "")
+    had_figure <- hit & !is.na(original[[first]]) & original[[first]] != ""
+    removed <- removed + sum(had_figure)
+    removed_flags <- union(removed_flags, str_trim(data[[col]][had_figure]))
     for (target in targets) {
       original[[match(target, cols)]][hit] <- NA
     }
   }
 
   if (removed > 0) {
-    message("  Removed ", removed, " figure(s) flagged ", str_c(intersect(never_use, found$flag), collapse = ", "),
+    # Only the flags that had a figure to remove. It used to name every
+    # unusable flag found, so "x" and ".." - which never come with a figure -
+    # were listed beside the E that did the removing.
+    message("  Removed ", removed, " figure(s) flagged ", str_c(intersect(never_use, removed_flags), collapse = ", "),
             ": they are now missing (NA) and cannot reach a chart. Give them a row in the README's Reliability table.")
   }
 

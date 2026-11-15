@@ -337,7 +337,9 @@ walk(pages, function(path) {
   } else {
     added <- str_c('<link rel="canonical" href="', url, '">')
     if (!is_draft) {
-      known <- unname(quarto_dates[url])
+      # NA when Quarto's sitemap has no entry for the page - or when there was
+      # no sitemap to read at all, which used to stop the script here
+      known <- if (url %in% names(quarto_dates)) quarto_dates[[url]] else NA
       built <- format(as.POSIXct(file.mtime(file), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ")
       listed <<- c(listed, set_names(if (is.na(known)) built else known, url))
     }

@@ -135,8 +135,11 @@ cwr_data_download <- function(slug, kind = c("data-raw", "data"), version = NULL
     # simply ignored on a public one.
     request <- httr2::request(url) |>
       httr2::req_headers(Accept = "application/octet-stream")
+    # nzchar(), not identical(token, ""): gh_token() hands back a string with a
+    # class of its own, which is never identical to a plain "". With no token
+    # stored, that test let an empty "Authorization: token " header go out.
     token <- gh::gh_token()
-    if (!identical(token, "")) {
+    if (nzchar(token)) {
       request <- httr2::req_headers(request, Authorization = paste("token", token))
     }
     httr2::req_perform(request, path = file.path(dest, name))
