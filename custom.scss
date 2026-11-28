@@ -708,6 +708,21 @@ div.quarto-float.quarto-figure:not(:has(.panel-tabset, img.cwr-source, img.cwr-p
   }
 }
 
+// A source image given the charts' silver box on request (Greg, 2026-11-17,
+// the ambulance invoices in wrhn-financial-health-part1): wrap the image in
+// `::: cwr-boxed` ... `:::`. Same line and padding as the chart box above; the
+// image stays its own size, centred, and its source line sits inside the box.
+// Opt-in, so slides with frames of their own are left as they are. The 1em
+// under it is the space a chart figure leaves before what follows.
+.cwr-boxed { margin-bottom: 1em; }
+
+.cwr-boxed figure:has(> figcaption) {
+  border: 1px solid #dee2e6;
+  padding: 0.5em 1em;
+
+  > figcaption { margin-bottom: 0; }
+}
+
 // A tabbed figure (a ::: {#fig-...} div round a panel-tabset, each tab passing
 // `part_of =`): the box is the tabset's own, which would stop above
 // "Figure N". Its bottom is opened and its sides carried down round the
@@ -904,4 +919,61 @@ blockquote { border-left: 3px solid $cwr-grey-50; color: #444; }
   border-top: 1px solid $cwr-grey-50;
   padding-top: 1.5rem;
   margin-bottom: 1.5rem;
+}
+
+// ---------------------------------------------------------------------------
+// Word tips
+// ---------------------------------------------------------------------------
+// [PBO]{.tip title="Parliamentary Budget Officer"} in a post: the word gets a
+// dotted underline, and hovering, tabbing to or tapping it opens a small card
+// with the explanation. _includes/tips.html switches the cards on and says how
+// to write one.
+
+// The word itself. Dotted and grey so it reads as "there is more here" rather
+// than as a link, which is solid and blue; the help cursor says the same to a
+// mouse. Colour is inherited, so a tip inside a heading or a bold phrase keeps
+// that text's colour.
+.tip,
+[data-bs-toggle="tooltip"],
+[data-bs-toggle="popover"] {
+  text-decoration: underline dotted $cwr-grey;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 0.2em;
+  cursor: help;
+}
+// Keyboard focus shows a ring, as links do; a click or tap does not
+.tip:focus-visible {
+  outline: 2px solid $cwr-blue;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+// The card. Same look as the hover cards on the interactive charts
+// (R/interactive.R): Inter at 13px, #222 on white, a half-silver border, 4px
+// corners. Bootstrap 5.3 draws popovers from these custom properties, so
+// setting them here restyles the card and its arrow (whose border follows the
+// card's) without touching any other popover on the site.
+.popover.cwr-tip {
+  --bs-popover-font-size: 13px;
+  --bs-popover-max-width: 300px;
+  --bs-popover-border-color: #{$cwr-grey-50};
+  --bs-popover-border-radius: 4px;
+  --bs-popover-inner-border-radius: 3px;
+  --bs-popover-body-color: #222222;
+  --bs-popover-body-padding-x: 9px;
+  --bs-popover-body-padding-y: 6px;
+  // The heading, when there is one, sits on the same white as the body, in
+  // bold, with no rule under it: a heading line and a sentence, not two boxes
+  --bs-popover-header-bg: #ffffff;
+  --bs-popover-header-color: #222222;
+  --bs-popover-header-font-size: 13px;
+  --bs-popover-header-padding-x: 9px;
+  --bs-popover-header-padding-y: 6px;
+  font-family: Inter, sans-serif;
+  line-height: 1.35;
+  .popover-header {
+    font-weight: 700;
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
 }

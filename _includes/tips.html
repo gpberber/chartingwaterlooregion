@@ -1,0 +1,92 @@
+<!-- ---------------------------------------------------------------------------
+     Word tips: a short explanation that appears over a word in the prose.
+
+     In a post, wrap the word in square brackets and give it the class .tip and
+     a title holding the explanation:
+
+       The [PBO]{.tip title="Parliamentary Budget Officer"} estimates...
+
+     Add a heading for a longer explanation, shown in bold above it:
+
+       [Operating margin]{.tip heading="Operating margin"
+         title="Revenue minus expenses, divided by revenue."}
+
+     That is all a post needs. This script, pulled in site-wide by
+     `include-after-body` in _quarto.yml, finds every .tip on the page and turns
+     it on. Bootstrap (already loaded on every Quarto page) draws the card, but
+     it does not switch its tips on by itself - that is what this file is for.
+
+     Why a title attribute: it is ordinary HTML that Pandoc passes through
+     untouched, and if this script ever failed to run the browser would still
+     show the explanation in its own plain tooltip on hover. Pandoc writes
+     `heading` (not a standard attribute) as `data-heading`, which is where the
+     script reads it.
+
+     Every tip is drawn as a Bootstrap popover, not a Bootstrap tooltip, with or
+     without a heading. A popover is a white card with a thin border and an
+     arrow, the same look as the hover cards on the interactive charts
+     (cwr_interactive(), R/interactive.R). Bootstrap's tooltip is a black box
+     whose arrow cannot take a border, so a white one would lose its arrow
+     against a white page.
+
+     How readers open one:
+       - mouse: hover over the word;
+       - keyboard: Tab to the word (each tip is made focusable), Escape closes;
+       - phone: tap the word, tap anywhere else to close.
+
+     The raw Bootstrap form, [PBO]{data-bs-toggle="tooltip" data-bs-title="..."}
+     or data-bs-toggle="popover", is switched on too, so syntax copied from
+     Bootstrap's own documentation works - but .tip is the house form.
+
+     Styling (the dotted underline, the card's colours) lives in custom.scss
+     under "Word tips".
+--------------------------------------------------------------------------- -->
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  if (!window.bootstrap) return;   // no Bootstrap, no tips: the plain title still works
+
+  // Shared by every tip: open on hover or keyboard focus, sit above the word
+  // (Bootstrap flips it below when there is no room), and treat the text as
+  // plain text rather than HTML.
+  const base = { trigger: "hover focus", placement: "top", html: false };
+
+  document.querySelectorAll(".tip[title]").forEach((el) => {
+    // Bootstrap reads `title` itself as the popover's heading, so the
+    // explanation is moved out of it into the body, and the attribute removed so
+    // the browser's own tooltip does not pop up on top of the card.
+    const text = el.getAttribute("title");
+    el.removeAttribute("title");
+    // Screen readers still get the explanation, read straight after the word
+    el.setAttribute("aria-label", `${el.textContent}: ${text}`);
+
+    // A span cannot be reached with Tab, or reliably tapped open on a phone,
+    // unless it is focusable
+    el.setAttribute("tabindex", "0");
+
+    bootstrap.Popover.getOrCreateInstance(el, {
+      ...base,
+      title: el.dataset.heading || "",   // empty title: Bootstrap drops the header
+      content: text,
+      customClass: "cwr-tip",
+    });
+  });
+
+  // Raw Bootstrap syntax. getOrCreateInstance rather than new, because Quarto
+  // switches some tooltips on itself (the code copy button), and a second
+  // instance on one element would open two cards.
+  document.querySelectorAll('[data-bs-toggle="tooltip"]')
+    .forEach((el) => bootstrap.Tooltip.getOrCreateInstance(el));
+  document.querySelectorAll('[data-bs-toggle="popover"]')
+    .forEach((el) => bootstrap.Popover.getOrCreateInstance(el, { customClass: "cwr-tip" }));
+
+  // Escape closes whatever tip is open. Readers who zoom the page need a way to
+  // put a card away without moving the mouse or focus off the word.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    document.querySelectorAll(".tip, [data-bs-toggle]").forEach((el) => {
+      bootstrap.Popover.getInstance(el)?.hide();
+      bootstrap.Tooltip.getInstance(el)?.hide();
+    });
+  });
+});
+</script>

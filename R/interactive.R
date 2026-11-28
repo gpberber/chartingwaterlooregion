@@ -72,6 +72,8 @@ cwr_interactive <- function(plot, id, alt, caption = NULL, number = NULL, part_o
 
   phone_plot <- plot + cwr_phone_theme(phone_width)
   for (piece in phone) phone_plot <- phone_plot + piece
+  # Panels in one column, as in cwr_figure() (cwr_phone_one_column(), figures.R)
+  phone_plot <- cwr_phone_one_column(phone_plot, id)
   # Years on the x axis in the Economist's style (2021, 26, 31), as in
   # cwr_figure()
   phone_plot <- cwr_phone_year_labels(phone_plot)
@@ -84,7 +86,8 @@ cwr_interactive <- function(plot, id, alt, caption = NULL, number = NULL, part_o
   # since by default it is worked out from the desktop's.
   force(phone_height)
   height <- cwr_hold_plot_area(plot, width, height, cwr_min_plot_area)
-  phone_height <- cwr_hold_plot_area(phone_plot, phone_width, phone_height, cwr_phone_min_plot_area)
+  phone_height <- cwr_hold_plot_area(phone_plot, phone_width, phone_height, cwr_phone_min_plot_area,
+                                     per_panel = cwr_phone_min_panel)
 
   # No gridlines too far apart on the page, each version measured on its own,
   # as in cwr_figure() (cwr_fit_gridline_gaps(), figures.R)

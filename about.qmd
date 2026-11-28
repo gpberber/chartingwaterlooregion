@@ -59,7 +59,7 @@ include-in-header:
 
 Charting Waterloo Region (CWR) is a local blog cobbled together to tell stories about life in Waterloo Region using data from (mostly) open sources. In **snapshots**---posts with a few charts and some basic analysis that can be read in under five minutes---and the occasional **deep dive** containing more rigorous analysis, CWR will answer questions from the fundamental to the frivolous. Has crime in the Region gotten worse over the past 25 years? CWR will take a stab at answering that (sorry!). What do the townships have more of, cows or people? CWR will investigate that burning issue as well. Basically, CWR is one guy's effort to illustrate facts and features of Waterloo Region using well-designed charts built from open data.
 
-## Who writes it?
+## Who writes it? {#bio}
 
 The "one guy" in question is Greg Berberich. I'm a retired GenXer who was a Chartered Accountant for 30 years (I no longer hold the CA designation), the last 25 of those spent between UW and WLU earning a PhD in accounting, teaching, and doing institutional research. In case it's not obvious, I really like playing with numbers, so as boring as it may sound to most people, that's what I spend a lot of time doing. Except for a few years in Vancouver in the mid-90s, I've lived in the Region my whole life, the first 25 in Kitchener and since 1997 in Waterloo. CWR is my first blog and is basically me doing a hobby in public.
 

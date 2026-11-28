@@ -129,6 +129,10 @@ format:
       # margin column that normally holds it. Only on a page whose YAML asks for
       # it (About today), so posts are untouched.
       - _includes/phone-toc.html
+      # Word tips: [PBO]{.tip title="Parliamentary Budget Officer"} in any page
+      # shows the explanation in a small card over the word. Does nothing on a
+      # page with no .tip in it.
+      - _includes/tips.html
     df-print: paged
     code-copy: true
     knitr:

@@ -75,6 +75,32 @@ cwr_fits_inside <- function(label, length, size, axis = "x", room = 3) {
   abs(length) * panel_mm[[axis]] >= text_mm + room
 }
 
+# The width to draw an upright bar at, in the x axis's units, capped so that no
+# bar is ever wider than `max_mm` millimetres on the page (Greg, 2026-11-16, a
+# stock rule: bars stretched to fill the width are "a lot of ink with no added
+# value"; cwr-charts rule 4e). `width` is the usual share of a category's slot
+# (0.7 in the house templates). Where that share would draw a bar wider than
+# max_mm on the version being drawn, the bar is narrowed to exactly max_mm and
+# the gaps between bars grow instead. 12 mm is what four bars to a half-width
+# panel already draw on the desktop; phone bars are at or under it (five across
+# a phone draw about 12 mm), so the cap bites on the desktop, though it is
+# applied to both versions.
+# Called inside an aes, like cwr_fits_inside(), so that cwr_figure() and
+# cwr_interactive() measure the panel first (cwr_set_panel_mm(), figures.R) and
+# each version gets its own answer:
+#   geom_col(aes(width = cwr_bar_width()))
+# A mark sized off the bars keeps its proportion to them:
+#   geom_errorbar(aes(ymin = value, ymax = value, width = cwr_bar_width() * 0.85 / 0.7))
+# Bars dodged side by side take the width of the whole group, so the cap is
+# on the group. Upright bars only: a horizontal bar's thickness comes from the
+# chart's height (Greg left those for now). Outside cwr_figure(), with no
+# measured panel, it returns `width` unchanged.
+cwr_bar_width <- function(width = 0.7, max_mm = 12) {
+  panel_mm <- getOption("cwr.panel_mm")
+  if (is.null(panel_mm)) return(width)
+  min(width, max_mm / panel_mm[["x"]])
+}
+
 # The width in mm of each label at a ggplot2 text size, in the house font, as
 # ragg draws it. Measured with grid in a throwaway ragg device, as
 # cwr_measure_panel() (figures.R) measures line names, then switched back to

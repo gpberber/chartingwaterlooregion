@@ -191,7 +191,8 @@ cwr_fit_height <- function(plot, width, row_height, dpi) {
 # so a chart with a panel for each place counts its panels, and the headings
 # and gaps between them, together. Measured on a real drawing, as
 # cwr_fit_height() measures, since titles and notes wrap to the width.
-cwr_plot_area_height <- function(plot, width, height, dpi) {
+# `one_panel = TRUE` measures the first panel alone instead.
+cwr_plot_area_height <- function(plot, width, height, dpi, one_panel = FALSE) {
   trial_file <- tempfile(fileext = ".png")
   previous_device <- dev.cur()
   ragg::agg_png(trial_file, width = width, height = height, units = "in", res = dpi)
@@ -205,6 +206,7 @@ cwr_plot_area_height <- function(plot, width, height, dpi) {
   grid.draw(table)
 
   panel_cells <- table$layout |> filter(str_starts(name, "panel"))
+  if (one_panel) panel_cells <- panel_cells |> slice_min(t, n = 1, with_ties = FALSE)
   downViewport("layout")
   pushViewport(viewport(layout.pos.row = min(panel_cells$t):max(panel_cells$b),
                         layout.pos.col = min(panel_cells$l)))
@@ -233,13 +235,61 @@ cwr_phone_min_plot_area <- 3.0
 # coord_fixed()), whose plot area a taller image would not make taller. The
 # text above and below the plot area keeps its height whatever the image's
 # height, so adding the shortfall to the image adds it to the plot area.
-cwr_hold_plot_area <- function(plot, width, height, minimum, dpi = 288) {
-  y_scale <- ggplot_build(plot)$layout$panel_scales_y[[1]]
+# `per_panel`, given on the phone, is the least height of each panel when there
+# are several rows of them (cwr_phone_min_panel below): the rows share the
+# added height equally, so a panel short by d needs d times the rows.
+cwr_hold_plot_area <- function(plot, width, height, minimum, dpi = 288, per_panel = 0) {
+  built <- ggplot_build(plot)
+  y_scale <- built$layout$panel_scales_y[[1]]
   if (!is.null(y_scale) && y_scale$is_discrete()) return(height)
   if (!plot$coordinates$is_free() || !is.null(plot$theme$aspect.ratio)) return(height)
   area <- cwr_plot_area_height(plot, width, height, dpi)
-  if (area >= minimum) height else round(height + minimum - area, 2)
+  needed <- minimum - area
+  rows <- max(built$layout$layout$ROW)
+  if (per_panel > 0 && rows > 1) {
+    panel <- cwr_plot_area_height(plot, width, height, dpi, one_panel = TRUE)
+    needed <- max(needed, rows * (per_panel - panel))
+  }
+  if (needed <= 0) height else round(height + needed, 2)
 }
+
+# ---- Phone panels in one column ------------------------------------------------
+# On a phone, a chart of panels always puts them in a single column, one under
+# the other (Greg, 2026-11-18, a stock rule: two bar panels side by side left
+# each half of a 4.2 in phone, with years squeezed to '22, '23). The desktop
+# keeps whatever layout the chart asks for. cwr_figure() and cwr_interactive()
+# do it to every phone version, after the chart's own `phone` pieces, so a chunk
+# sets nothing - and a phone piece cannot put panels back side by side.
+#
+# Only facet_wrap() is handled: it is the only facet the site uses. A
+# facet_grid() with more than one column is left alone, with a warning at render
+# time, so it is noticed and rewritten as facet_wrap() when one first appears.
+# (Alternative not taken: turning a grid's columns into rows, which puts the
+# panel headings on the right, turned on their side - against rule 3h.)
+cwr_phone_one_column <- function(plot, id = "") {
+  facet <- plot$facet
+  if (inherits(facet, "FacetWrap")) {
+    if (identical(facet$params$ncol, 1)) return(plot)
+    # A copy of the facet with one column and as many rows as it needs; ggproto
+    # objects are environments, so the plot's own facet (shared with the
+    # desktop version) is not touched
+    one_column <- ggproto(NULL, facet)
+    one_column$params <- modifyList(facet$params, list(ncol = 1), keep.null = TRUE)
+    one_column$params$nrow <- NULL
+    plot$facet <- one_column
+  } else if (inherits(facet, "FacetGrid") && length(facet$params$cols) > 0) {
+    message("WARNING - ", id, ": facet_grid() panels stay side by side on the phone; ",
+            "use facet_wrap() so cwr_figure() can put them in one column.")
+  }
+  plot
+}
+
+# Panels stacked one under the other on a phone are each at least this tall, in
+# inches (about the 2 in per panel of the stacked line panels on fig-age-mix,
+# 2026-10-03), so a chart of two or three panels is not squeezed into the
+# height of a single one. cwr_hold_plot_area(per_panel = ) makes the image
+# taller where they would be shorter.
+cwr_phone_min_panel <- 2.0
 
 # ---- Panel headings the same distance above their top gridlines ----------------
 # On a chart of panels each with its own y scale, every heading sits the same
@@ -784,18 +834,19 @@ cwr_range_breaks <- function(values, step = NULL) {
 }
 
 # ---- Bar labels measured against each drawing ------------------------------------
-# cwr_fits_inside() (chart_helpers.R) needs to know how many millimetres one
-# data unit takes on the page, across and up, in the version being drawn. This
-# measures the (first) panel and sets the cwr.panel_mm option for the draw that
-# follows, returning the old options for options() to put back. A chart that
-# never calls cwr_fits_inside() is not measured, so it costs nothing. The
-# measuring draw itself sees no scale (every label "fits"), which leaves the
-# panel's size the same: text inside the panel never changes its layout.
+# cwr_fits_inside() and cwr_bar_width() (chart_helpers.R) need to know how
+# many millimetres one data unit takes on the page, across and up, in the
+# version being drawn. This measures the (first) panel and sets the
+# cwr.panel_mm option for the draw that follows, returning the old options for
+# options() to put back. A chart that never calls them is not measured, so it
+# costs nothing. The measuring draw itself sees no scale (every label "fits",
+# every bar keeps its usual width), which leaves the panel's size the same:
+# neither text inside the panel nor a bar's width changes the axis range.
 cwr_set_panel_mm <- function(plot, width, height, dpi) {
   asks <- c(list(plot$mapping), map(plot$layers, "mapping")) |>
     unlist() |>
     map_chr(rlang::quo_text) |>
-    str_detect("cwr_fits_inside|cwr_points_overlap") |>
+    str_detect("cwr_fits_inside|cwr_points_overlap|cwr_bar_width") |>
     any()
   if (!asks) return(options(cwr.panel_mm = NULL))
   no_labels <- tibble(label = character(), fontface = character(), size = numeric(), family = character())
@@ -1477,7 +1528,8 @@ cwr_numbered <- function() {
 # are drawn at phone_point_scale of their size (cwr_shrink_phone_points()).
 # Pass phone_point_scale = 1 to keep a chart's points at their desktop size.
 # A sixth: years on the x axis are written the Economist's way, 2021, 26, 31
-# (cwr_phone_year_labels()).
+# (cwr_phone_year_labels()). A seventh: panels go in one column, each at least
+# cwr_phone_min_panel tall (cwr_phone_one_column()).
 # Anything else that only the phone version needs goes in `phone`, a list of
 # ggplot pieces added to it with `+`, for example:
 #   phone = list(scale_x_date(date_breaks = "2 years", date_labels = "%Y"))
@@ -1545,6 +1597,8 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
 
   # Per-chart phone adjustments supplied by the caller
   for (piece in phone) phone_plot <- phone_plot + piece
+  # Panels in one column, one under the other (cwr_phone_one_column() above)
+  phone_plot <- cwr_phone_one_column(phone_plot, id)
   # Years on the x axis in the Economist's style (2021, 26, 31)
   phone_plot <- cwr_phone_year_labels(phone_plot)
   # A chart drawn with cwr_right_axis() keeps its numbers inside the panel,
@@ -1591,7 +1645,9 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
   # A plot area at least cwr_min_plot_area / cwr_phone_min_plot_area tall,
   # however long the notes (cwr_hold_plot_area() above)
   height <- cwr_hold_plot_area(desktop_plot, width, height, cwr_min_plot_area, dpi)
-  phone_height <- cwr_hold_plot_area(phone_plot, phone_width, phone_height, cwr_phone_min_plot_area, dpi)
+  # (on the phone, at least cwr_phone_min_panel per row of stacked panels)
+  phone_height <- cwr_hold_plot_area(phone_plot, phone_width, phone_height, cwr_phone_min_plot_area, dpi,
+                                     per_panel = cwr_phone_min_panel)
 
   # No gridlines too far apart on the page, each version measured on its own
   # (cwr_fit_gridline_gaps() above); before the labels are placed, since they
