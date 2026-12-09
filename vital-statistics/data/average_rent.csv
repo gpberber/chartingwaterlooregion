@@ -1,9 +1,4 @@
 geo,year,bedroom_type,value,quality
-Canada,2021,1 Bedroom,1071,Excellent
-Canada,2021,2 Bedroom,1169,Excellent
-Canada,2021,3 Bedroom +,1310,Excellent
-Canada,2021,Studio,887,Excellent
-Canada,2021,Total,1134,Excellent
 Canada,2022,1 Bedroom,1147,Excellent
 Canada,2022,2 Bedroom,1259,Excellent
 Canada,2022,3 Bedroom +,1389,Excellent
@@ -24,11 +19,11 @@ Canada,2025,2 Bedroom,1550,Excellent
 Canada,2025,3 Bedroom +,1729,Excellent
 Canada,2025,Studio,1159,Excellent
 Canada,2025,Total,1488,Excellent
-Ontario,2021,1 Bedroom,1273,Excellent
-Ontario,2021,2 Bedroom,1461,Excellent
-Ontario,2021,3 Bedroom +,1719,Excellent
-Ontario,2021,Studio,1106,Excellent
-Ontario,2021,Total,1395,Excellent
+Canada,2026,1 Bedroom,1425,Excellent
+Canada,2026,2 Bedroom,1597,Excellent
+Canada,2026,3 Bedroom +,1818,Excellent
+Canada,2026,Studio,1192,Excellent
+Canada,2026,Total,1539,Excellent
 Ontario,2022,1 Bedroom,1350,Excellent
 Ontario,2022,2 Bedroom,1550,Excellent
 Ontario,2022,3 Bedroom +,1776,Excellent
@@ -49,11 +44,11 @@ Ontario,2025,2 Bedroom,1821,Excellent
 Ontario,2025,3 Bedroom +,2075,Excellent
 Ontario,2025,Studio,1357,Excellent
 Ontario,2025,Total,1730,Excellent
-Region,2021,1 Bedroom,1131,Excellent
-Region,2021,2 Bedroom,1349,Excellent
-Region,2021,3 Bedroom +,1742,Good
-Region,2021,Studio,948,Excellent
-Region,2021,Total,1305,Excellent
+Ontario,2026,1 Bedroom,1602,Excellent
+Ontario,2026,2 Bedroom,1860,Excellent
+Ontario,2026,3 Bedroom +,2119,Excellent
+Ontario,2026,Studio,1357,Excellent
+Ontario,2026,Total,1755,Excellent
 Region,2022,1 Bedroom,1240,Excellent
 Region,2022,2 Bedroom,1454,Excellent
 Region,2022,3 Bedroom +,1590,Very good
@@ -74,3 +69,8 @@ Region,2025,2 Bedroom,1816,Excellent
 Region,2025,3 Bedroom +,1861,Very good
 Region,2025,Studio,1255,Very good
 Region,2025,Total,1716,Excellent
+Region,2026,1 Bedroom,1585,Excellent
+Region,2026,2 Bedroom,1843,Excellent
+Region,2026,3 Bedroom +,1927,Very good
+Region,2026,Studio,1263,Very good
+Region,2026,Total,1743,Excellent

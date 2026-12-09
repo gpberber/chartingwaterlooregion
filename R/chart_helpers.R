@@ -91,14 +91,18 @@ cwr_fits_inside <- function(label, length, size, axis = "x", room = 3) {
 #   geom_col(aes(width = cwr_bar_width()))
 # A mark sized off the bars keeps its proportion to them:
 #   geom_errorbar(aes(ymin = value, ymax = value, width = cwr_bar_width() * 0.85 / 0.7))
-# Bars dodged side by side take the width of the whole group, so the cap is
-# on the group. Upright bars only: a horizontal bar's thickness comes from the
-# chart's height (Greg left those for now). Outside cwr_figure(), with no
-# measured panel, it returns `width` unchanged.
-cwr_bar_width <- function(width = 0.7, max_mm = 12) {
+# Bars dodged side by side take the width of the whole group, and the cap is
+# on each bar in it (Greg, 2026-11-29: a pair capped at 12 mm drew 6 mm bars,
+# too narrow to hold a value inside), so give `bars`, the number of bars in a
+# group, and the group may be that many times max_mm wide:
+#   geom_col(aes(width = cwr_bar_width(bars = 2)), position = position_dodge())
+# Upright bars only: a horizontal bar's thickness comes from the chart's
+# height (Greg left those for now). Outside cwr_figure(), with no measured
+# panel, it returns `width` unchanged.
+cwr_bar_width <- function(width = 0.7, max_mm = 12, bars = 1) {
   panel_mm <- getOption("cwr.panel_mm")
   if (is.null(panel_mm)) return(width)
-  min(width, max_mm / panel_mm[["x"]])
+  min(width, bars * max_mm / panel_mm[["x"]])
 }
 
 # The width in mm of each label at a ggplot2 text size, in the house font, as
@@ -414,11 +418,14 @@ cwr_check_note_keys <- function(plot, id) {
   keys <- as.integer(coalesce(keys[, 2], keys[, 3]))
   # A key can also sit in the plot itself, as a Unicode superscript in a text
   # label - the stock "Not reported²" on a row whose figure was blanked
-  # (rule 9b) - in the plot's data or a layer's own
+  # (rule 9b) - or in a facet heading taken from the data ("Current
+  # liabilities¹", 2026-11-30), in the plot's data or a layer's own. Every
+  # text or factor column is searched, not only `label`.
   superscripts <- c("¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹")
   label_text <- c(list(plot$data), map(plot$layers, \(layer) layer$data)) |>
     keep(is.data.frame) |>
-    map(\(data) as.character(data[["label"]])) |>
+    map(\(data) data |> select(where(\(x) is.character(x) || is.factor(x))) |>
+          map(as.character) |> unlist(use.names = FALSE)) |>
     unlist()
   in_labels <- which(map_lgl(superscripts, \(key) any(str_detect(label_text, fixed(key)), na.rm = TRUE)))
   keys <- sort(unique(c(keys, in_labels)))

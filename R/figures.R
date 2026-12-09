@@ -277,7 +277,11 @@ cwr_phone_one_column <- function(plot, id = "") {
     one_column$params <- modifyList(facet$params, list(ncol = 1), keep.null = TRUE)
     one_column$params$nrow <- NULL
     plot$facet <- one_column
-  } else if (inherits(facet, "FacetGrid") && length(facet$params$cols) > 0) {
+  } else if (inherits(facet, "FacetGrid") && length(facet$params$cols) > 0 &&
+             # A grid whose panels are sized to their bars (space = "free_x") is
+             # one series split in two, meant to stay side by side, so it passes
+             # without the warning (wrhn-financial-health-part1, 2026-11-28)
+             !isTRUE(facet$params$space_free$x)) {
     message("WARNING - ", id, ": facet_grid() panels stay side by side on the phone; ",
             "use facet_wrap() so cwr_figure() can put them in one column.")
   }
@@ -322,6 +326,8 @@ cwr_even_heading_gaps <- function(plot, width, height, dpi) {
   headroom <- map_dbl(panels, \(panel) {
     range <- panel$y$continuous_range
     breaks <- purrr::discard(panel$y$get_breaks(), is.na)
+    # A category (discrete) y axis has no gridlines to even out
+    if (!is.numeric(breaks)) return(NA_real_)
     breaks <- breaks[breaks >= range[1] & breaks <= range[2]]
     if (length(breaks) == 0) return(NA_real_)
     (range[2] - max(breaks)) / diff(range)

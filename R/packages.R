@@ -35,7 +35,7 @@ cwr_packages <- c(
   # Data sources and file formats
   "cansim", "arrow", "writexl",
   "cmhc",   # CMHC's Housing Market Information Portal (Vital Statistics page)
-  "pdftools",   # posts/wrhn-fsa/R/extract_helpers.R, for checking a transcribed statement against its PDF
+  "pdftools",   # posts/wrhn-fsa/R/extract_helpers.R, for checking a transcribed statement against its PDF; posts/water-permits-usage/R/02_clean_data.R, the Region's flow tables
   "readxl",   # datasets/nd-population-forecast: the Ministry of Finance projection workbooks
   "cancensus",   # datasets/nd-population-forecast (census ages 1996-2011), datasets/population-since-1971; CensusMapper (free API key in ~/.Renviron)
 

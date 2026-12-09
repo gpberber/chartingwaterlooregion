@@ -17,6 +17,10 @@
 #   cwr_leaflet()   a leaflet street map set out like a house chart
 #   cwr_hover_box() a leaflet map's hover text shown in a corner box, not
 #                   by the pointer
+#   cwr_refit_on_resize()  a leaflet map fitted to its area again whenever
+#                   it changes size, until the reader moves it
+#   cwr_grow_with_zoom()  a leaflet map's circle markers grown as the reader
+#                   zooms in, in proportion
 #   cwr_fit_to_outlines()  small areas made to meet the district lines exactly
 #
 # sf is not loaded here: a post or script that draws a map loads it itself
@@ -392,10 +396,13 @@ cwr_map_key <- function(title, labels, colours, groups = NA, apart = FALSE) {
 # looked for at that moment may not be there yet. With nothing under the
 # pointer the box shows `prompt`. `position` is the corner: "topleft" (the
 # default) sets the box under the zoom buttons; keep it out of the legend's
-# corner. Use cwr_leaflet() around the result as usual - it styles the box
-# and hides the tooltips.
+# corner. `beside_zoom = TRUE` sets it beside the zoom buttons instead, on the
+# same line (Leaflet stacks a corner's controls by giving each `clear: both`;
+# the box drops that). Use cwr_leaflet() around the result as usual - it
+# styles the box and hides the tooltips.
 cwr_hover_box <- function(map, position = "topleft",
-                          prompt = "Hover over or tap an area to see its figures") {
+                          prompt = "Hover over or tap an area to see its figures",
+                          beside_zoom = FALSE) {
   htmlwidgets::onRender(
     map,
     "function(el, x, data) {
@@ -407,6 +414,8 @@ cwr_hover_box <- function(map, position = "topleft",
       box.onAdd = function() {
         var div = L.DomUtil.create('div', 'info cwr-hover-box');
         div.innerHTML = data.prompt;
+        // Beside the zoom buttons: float up next to them, not under them
+        if (data.beside) { div.style.clear = 'none'; }
         L.DomEvent.disableClickPropagation(div);
         L.DomEvent.disableScrollPropagation(div);
         return div;
@@ -417,7 +426,97 @@ cwr_hover_box <- function(map, position = "topleft",
       map.on('tooltipopen', function(e) { div.innerHTML = e.tooltip.getContent(); });
       map.on('tooltipclose', function() { div.innerHTML = data.prompt; });
     }",
-    data = list(position = position, prompt = prompt)
+    data = list(position = position, prompt = prompt, beside = beside_zoom)
+  )
+}
+
+# A leaflet map fitted to its area again whenever the map changes size, until
+# the reader drags or zooms it (Greg, 2026-12-08). fitBounds() fits the area
+# once, when the map is first drawn; a map drawn at a phone's width and then
+# widened (a window made bigger, a phone turned on its side, a narrow window
+# that crosses the site's 767 px breakpoint, where the map's height changes)
+# keeps that first, smaller zoom, and the area ends up small in the middle of
+# a large map. Add it as a step of the map, after fitBounds():
+#
+#   leaflet(...) |> ... |> fitBounds(...) |> cwr_refit_on_resize(frame)
+#
+# `bounds` is the same c(west, south, east, north) given to fitBounds(), in
+# degrees, and `padding` the margin in pixels left between the area and the
+# map's edges (give fitBounds() the same, options = list(padding = c(10, 10))).
+# Leaflet fires a "resize" event each time the map's box changes size; the few
+# lines of JavaScript below fit the bounds again then, with the map's own zoom
+# steps (zoomSnap). Once the reader has dragged the map or zoomed it with the
+# buttons, it stays where they put it.
+cwr_refit_on_resize <- function(map, bounds, padding = 10) {
+  htmlwidgets::onRender(
+    map,
+    "function(el, x, data) {
+      var map = this;
+      var area = L.latLngBounds([[data.s, data.w], [data.n, data.e]]);
+      // moved: the reader has dragged or zoomed. fitting: the zoom under way
+      // is this code's own, so it does not count as the reader's
+      var moved = false, fitting = false;
+      map.on('dragstart', function() { moved = true; });
+      map.on('zoomstart', function() { if (!fitting) { moved = true; } });
+      function refit() {
+        if (moved) { return; }
+        fitting = true;
+        map.fitBounds(area, {animate: false, padding: [data.padding, data.padding]});
+        fitting = false;
+        // Tells cwr_grow_with_zoom(), if the map uses it, that this is the
+        // new starting zoom
+        map.fire('cwrfit');
+      }
+      map.on('resize', refit);
+      refit();
+    }",
+    data = list(w = bounds[1], s = bounds[2], e = bounds[3], n = bounds[4], padding = padding)
+  )
+}
+
+# A leaflet map's circle markers (addCircleMarkers()) grown as the reader zooms
+# in (Greg, 2026-12-08). Circle markers are sized in screen pixels, so without
+# this a 3 px dot stays 3 px at every zoom and zooming in never makes it
+# easier to see. Add it as a step of the map, after cwr_refit_on_resize() if
+# the map uses that:
+#
+#   leaflet(...) |> addCircleMarkers(radius = ~radius, ...) |> cwr_grow_with_zoom()
+#
+# Every marker's radius is multiplied by the same factor, so their sizes stay
+# in proportion: 2 ^ (rate x zoom levels in from the starting zoom). The
+# default rate of 0.5 grows a radius by about 1.4 times a level, doubling it
+# every two levels - slower than the ground, which doubles every level, so
+# the large bubbles do not swamp the map close in. Zoomed out past the
+# starting zoom, markers keep their starting size. The starting zoom is the
+# zoom the map opens at, and again each time cwr_refit_on_resize() fits it.
+# Alternative: addCircles(), sized in metres, which grow with the ground
+# itself but vanish when zoomed out.
+cwr_grow_with_zoom <- function(map, rate = 0.5) {
+  htmlwidgets::onRender(
+    map,
+    "function(el, x, data) {
+      var map = this;
+      var start = map.getZoom();
+      // Each circle marker's own radius is noted the first time it is
+      // resized, so the factor always applies to the size it was drawn at.
+      // (L.Circle, sized in metres, is a kind of CircleMarker and is skipped)
+      function resize(factor) {
+        map.eachLayer(function(layer) {
+          if (layer instanceof L.CircleMarker && !(layer instanceof L.Circle)) {
+            if (layer._cwrRadius === undefined) { layer._cwrRadius = layer.getRadius(); }
+            layer.setRadius(layer._cwrRadius * factor);
+          }
+        });
+      }
+      map.on('zoomend', function() {
+        resize(Math.pow(2, Math.max(0, map.getZoom() - start) * data.rate));
+      });
+      map.on('cwrfit', function() {
+        start = map.getZoom();
+        resize(1);
+      });
+    }",
+    data = list(rate = rate)
   )
 }
 

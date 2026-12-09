@@ -1,8 +1,4 @@
 geo,year,bedroom_type,value,quality
-Canada,2021,1 Bedroom,3.8,Excellent
-Canada,2021,2 Bedroom,2.6,Excellent
-Canada,2021,3 Bedroom +,2.1,Excellent
-Canada,2021,Total,3.1,Excellent
 Canada,2022,1 Bedroom,2,Excellent
 Canada,2022,2 Bedroom,1.8,Excellent
 Canada,2022,3 Bedroom +,1.6,Very good
@@ -19,10 +15,10 @@ Canada,2025,1 Bedroom,3.5,Excellent
 Canada,2025,2 Bedroom,2.9,Excellent
 Canada,2025,3 Bedroom +,2.1,Excellent
 Canada,2025,Total,3.1,Excellent
-Ontario,2021,1 Bedroom,4.2,Excellent
-Ontario,2021,2 Bedroom,2.6,Excellent
-Ontario,2021,3 Bedroom +,2.5,Excellent
-Ontario,2021,Total,3.4,Excellent
+Canada,2026,1 Bedroom,4.6,Excellent
+Canada,2026,2 Bedroom,3.7,Excellent
+Canada,2026,3 Bedroom +,3.7,Good
+Canada,2026,Total,4.1,Excellent
 Ontario,2022,1 Bedroom,1.9,Excellent
 Ontario,2022,2 Bedroom,1.6,Excellent
 Ontario,2022,3 Bedroom +,1.5,Excellent
@@ -39,10 +35,10 @@ Ontario,2025,1 Bedroom,3.7,Excellent
 Ontario,2025,2 Bedroom,2.9,Excellent
 Ontario,2025,3 Bedroom +,2,Excellent
 Ontario,2025,Total,3.2,Excellent
-Region,2021,1 Bedroom,2,Excellent
-Region,2021,2 Bedroom,2,Excellent
-Region,2021,3 Bedroom +,2,Very good
-Region,2021,Total,2,Excellent
+Ontario,2026,1 Bedroom,4.2,Excellent
+Ontario,2026,2 Bedroom,3.8,Excellent
+Ontario,2026,3 Bedroom +,2.6,Excellent
+Ontario,2026,Total,3.9,Excellent
 Region,2022,1 Bedroom,1.2,Excellent
 Region,2022,2 Bedroom,1.1,Excellent
 Region,2022,3 Bedroom +,1.4,Excellent
@@ -59,3 +55,7 @@ Region,2025,1 Bedroom,4.7,Good
 Region,2025,2 Bedroom,3.9,Excellent
 Region,2025,3 Bedroom +,1.8,Very good
 Region,2025,Total,4,Very good
+Region,2026,1 Bedroom,6.2,Very good
+Region,2026,2 Bedroom,3.4,Very good
+Region,2026,3 Bedroom +,2.9,Very good
+Region,2026,Total,4.5,Very good
