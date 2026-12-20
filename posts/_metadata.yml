@@ -36,3 +36,20 @@ tbl-cap-location: bottom
 crossref:
   fig-prefix: Figure
   tbl-prefix: Table
+  # Appendix A numbers its own figures, Figure A-1, A-2, ... (Greg,
+  # 2026-12-09): a chart there takes an id starting `figa-` in place of `fig-`
+  # (its tabs' div too, and `part_of`), and the main text's numbers run on
+  # unbroken. An Appendix B would add a kind like this one with key `figb`.
+  custom:
+    - kind: float
+      key: figa
+      reference-prefix: "Figure A-"
+      caption-prefix: "Figure A-"
+      space-before-numbering: false
+    # And its own gt tables, Table A-1, ...: the chunk is labelled `tbla-` and
+    # sits in a div with the same id (posts/water-usage-aggregates/, 2026-12-13)
+    - kind: float
+      key: tbla
+      reference-prefix: "Table A-"
+      caption-prefix: "Table A-"
+      space-before-numbering: false

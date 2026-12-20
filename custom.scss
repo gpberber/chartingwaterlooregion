@@ -785,6 +785,25 @@ div.quarto-float.quarto-figure > figure .cwr-interactive { margin-bottom: 0; }
 // Quarto's centred figure block, and gt sets no alignment of its own on them,
 // so without this they inherit the centring
 .gt_sourcenote, .gt_footnote { color: $cwr-grey; text-align: left; }
+// Column headings and spanners sit on their bottom line (Greg, 2026-12-18), so
+// a one-line heading lines up with the last line of one that wraps on a
+// phone. gt scopes its own CSS by the table's id, which outranks a class
+// rule, hence !important
+.gt_table th.gt_col_heading,
+.gt_table th.gt_column_spanner_outer { vertical-align: bottom !important; }
+
+// "Table N" just under the table's grey bottom line, at the left, as
+// "Figure N" sits under a chart (Greg, 2026-12-17: it sat "way below the grey
+// bar", centred). Three things held it down, about 22px in all: gt's wrapper
+// div pads 10px below the table in an inline style (hence !important), the
+// table's own Bootstrap margin, and the caption's centring from Quarto's
+// centred figure block. 5px of left padding lines it up with the text of the
+// table's cells and sources, which gt pads 5px in from the table's edge.
+div.quarto-float > figure.quarto-float-tbl {
+  .cell-output-display > div[id] { padding-bottom: 0 !important; }
+  table.gt_table { margin-bottom: 0; }
+  > figcaption { text-align: left; padding-left: 5px; }
+}
 
 // ---------------------------------------------------------------------------
 // Embedded Shiny apps (see the shiny-post skill for the HTML pattern)

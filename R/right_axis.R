@@ -286,9 +286,13 @@ cwr_panel_cuts <- function(plot, built) {
 GeomCwrCutMarks <- ggproto("GeomCwrCutMarks", Geom,
   required_aes = c("x", "y"),
   draw_panel = function(data, panel_params, coord, zig_colour = "grey30",
-                        base_colour = "black", base_lwd = 1) {
+                        base_colour = "black", base_lwd = 1, side = "right", number_size = 12) {
     spot <- coord$transform(data, panel_params)[1, ]
     lift <- unit(base_lwd * 0.75 / 2, "pt")
+    # The lineyleft chart's marks, mirrored to the left (left_axis.R)
+    if (side == "left") {
+      return(cwr_left_cut_marks(spot, panel_params, lift, zig_colour, base_colour, base_lwd, number_size))
+    }
     grid::gList(
       grid::segmentsGrob(
         x0 = unit(0, "npc"), x1 = unit(spot$x, "npc"), y0 = lift, y1 = lift,
@@ -332,17 +336,23 @@ ggplot_add.cwr_right_axis <- function(object, plot, ...) {
   theme_now <- complete_theme(plot$theme)
   built <- ggplot_build(plot)
   panel <- built$layout$panel_params[[1]]
+  # The lineyleft chart's axis (cwr_left_axis(), left_axis.R) goes through
+  # this same code: zero, the cut axis and the gridlines beyond the data are
+  # decided exactly as on the right; only where the marks and numbers go
+  # differs, at the points marked "left" below
+  side <- object$side %||% "right"
 
   # ---- 2. Zero and the baseline ----------------------------------------------
   # Work on a copy of the chart's y scale (clone() gives it an untrained range)
   y_scale <- plot$scales$get_scales("y")
-  if (is.null(y_scale)) y_scale <- scale_y_continuous(position = "right")
+  if (is.null(y_scale)) y_scale <- scale_y_continuous(position = side)
   continuous <- inherits(y_scale, "ScaleContinuous")
 
   if (continuous) {
     # Set below when the axis starts exactly at zero or an index's base
     on_axis <- FALSE
     y_scale <- y_scale$clone()
+    if (side == "left") y_scale$position <- "left"
 
     # Numbers without zeros they all share at the end (cwr_trim_zeros() above)
     labeller <- y_scale$labels
@@ -427,12 +437,15 @@ ggplot_add.cwr_right_axis <- function(object, plot, ...) {
           geom = GeomCwrCutMarks, stat = "identity", position = "identity",
           data = panel_cuts |>
             select(all_of(facet_columns), lowest) |>
-            mutate(right = as_x(cwr_data_right(built))),
+            # (left: the baseline starts at the first data point)
+            mutate(right = as_x(if (side == "left") cwr_data_left(built) else cwr_data_right(built))),
           mapping = aes(x = right, y = lowest), inherit.aes = FALSE, show.legend = FALSE,
           params = list(
             zig_colour = calc_element("axis.text.y.right", theme_now)$colour,
             base_colour = baseline$colour,
-            base_lwd = baseline$linewidth * .pt
+            base_lwd = baseline$linewidth * .pt,
+            side = side,
+            number_size = calc_element("axis.text.y.left", theme_now)$size
           )
         ) +
         theme(axis.line.x.bottom = element_blank())
@@ -542,7 +555,12 @@ ggplot_add.cwr_right_axis <- function(object, plot, ...) {
                    aes(y = reach_bottom), inherit.aes = FALSE)
     }
 
-    if (cut_axis) {
+    if (cut_axis && side == "left") {
+      # The lineyleft chart: the same marks mirrored, drawn as a layer so the
+      # zig-zag can be centred under the numbers as drawn (left_axis.R)
+      if (y_range[1] > lowest - step / 2) plot <- plot + expand_limits(y = lowest - step / 2)
+      plot <- cwr_left_cut_layer(plot, built, theme_now, lowest)
+    } else if (cut_axis) {
       if (y_range[1] > lowest - step / 2) plot <- plot + expand_limits(y = lowest - step / 2)
 
       # A date x axis takes its positions as dates (a bare number there
@@ -627,6 +645,10 @@ ggplot_add.cwr_right_axis <- function(object, plot, ...) {
   # image's right edge, cutting the numbers off (fig-shelter-cost-owners on
   # Census Trends, 2026-11-13).
   number_width <- max(cwr_text_mm(numbers, base_size * 0.8 / .pt)) * 72 / 25.4
+
+  # The lineyleft chart's numbers go on the left, inside the panel, and its
+  # room is set there (cwr_left_axis_finish(), left_axis.R)
+  if (side == "left") return(cwr_left_axis_finish(plot, theme_now, object$width))
 
   # ---- 3. Room for the numbers, and no more -----------------------------------
   # The room on the right, past the data's right end, is set to exactly what

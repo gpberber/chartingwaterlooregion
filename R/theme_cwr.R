@@ -15,6 +15,7 @@
 #   chart_helpers.R  cwr_caption(), cwr_label(), cwr_label_repel(), cwr_stack_keys(), cwr_line_labels()
 #   figures.R        cwr_figure(): the desktop and phone PNG of every chart
 #   right_axis.R     cwr_right_axis(): the value-axis numbers and the baseline
+#   left_axis.R      the lineyleft chart: cwr_left_axis(), cwr_end_values()
 #   interactive.R    cwr_interactive(): hover charts drawn with ggiraph
 #   post_sections.R  key terms, sources and reliability tables, session info
 #
@@ -253,15 +254,22 @@ theme_cwr <- function(base_size = 15, base_family = cwr_font(), width = 8.3) {
       panel.grid.minor.x = element_blank(),
       panel.grid.minor.y = element_blank(),
 
-      # Legend: horizontal, above the panel, left-aligned. Most templates
-      # drop the legend entirely in favour of direct labels.
+      # Legend: horizontal, above the plot area and starting at its left edge,
+      # never out over the y axis labels (Greg, 2026-12-12; legend.location =
+      # "panel" does that for one given its own row with legend.position =
+      # "top"). Its words are a step smaller than the axis labels, about 10 pt,
+      # in the same grey, and its colour squares 0.8 of a line, about 4 mm:
+      # at ggplot2's default 1.2 they were bigger than the bars they stood for.
+      # Most templates drop the legend entirely in favour of direct labels.
       legend.position = "inside",
       legend.position.inside = c(-0.0, 1.02),
       legend.justification = "left",
+      legend.location = "panel",
+      legend.key.size = unit(0.8, "lines"),
       legend.box = "horizontal",
       legend.direction = "horizontal",
       legend.title = element_blank(),
-      legend.text = element_text(size = base_size * 0.8, margin = margin(r = 10)),
+      legend.text = element_text(size = base_size * 0.66, colour = "grey30", margin = margin(r = 10)),
       legend.spacing = unit(0.1, "cm"),
       legend.box.spacing = unit(0.1, "cm"),
 
@@ -328,5 +336,6 @@ base_size <- 15
 source(here::here("R", "chart_helpers.R"), local = TRUE)  # captions, in-plot labels, stack keys, line labels
 source(here::here("R", "figures.R"), local = TRUE)        # cwr_figure(): desktop and phone PNGs
 source(here::here("R", "right_axis.R"), local = TRUE)     # cwr_right_axis(): numbers at the gridline ends
+source(here::here("R", "left_axis.R"), local = TRUE)      # lineyleft: cwr_left_axis(), cwr_end_values()
 source(here::here("R", "interactive.R"), local = TRUE)    # cwr_interactive(): hover charts through ggiraph
 source(here::here("R", "post_sections.R"), local = TRUE)  # key terms, sources, reliability, session info

@@ -52,7 +52,7 @@ cwr_interactive <- function(plot, id, alt, caption = NULL, number = NULL, part_o
                             phone_width = 4.2, phone_height = height * 0.9,
                             phone = list(), phone_text_scale = 0.8, phone_point_scale = 0.65, phone_gap = 1,
                             draft_phone = FALSE) {
-  stopifnot(str_starts(id, "fig-"))
+  stopifnot(str_detect(id, "^fig[a-z]?-"))   # fig-, or figa- for an Appendix A chart (posts/_metadata.yml)
 
   # Note keys in the title and subtitle match the numbered notes (chart_helpers.R)
   cwr_check_note_keys(plot, id)
@@ -64,6 +64,10 @@ cwr_interactive <- function(plot, id, alt, caption = NULL, number = NULL, part_o
   plot <- cwr_add_point_leaders(plot)
   # Points drawn over the zero line and other reference lines (figures.R)
   plot <- cwr_points_over_lines(plot)
+  # A legend in its own row starts at the plot area's left edge, and one inside
+  # the panel is drawn at the in-plot text size (both in figures.R)
+  plot <- cwr_legend_defaults(plot)
+  plot <- cwr_inside_legend_text(plot)
 
   # Posts are numbered, standing pages are not (cwr_numbered(), figures.R),
   # and a numbered chart's sources are logged for the sources table
@@ -77,9 +81,22 @@ cwr_interactive <- function(plot, id, alt, caption = NULL, number = NULL, part_o
   # Years on the x axis in the Economist's style (2021, 26, 31), as in
   # cwr_figure()
   phone_plot <- cwr_phone_year_labels(phone_plot)
+  # A lineyleft chart's room fitted to each version, as in cwr_figure()
+  # (cwr_fit_left_axis(), left_axis.R)
+  phone_plot <- cwr_fit_left_axis(phone_plot, phone_width, phone_text_scale)
+  plot <- cwr_fit_left_axis(plot, width)
+  # The first and last x ticks labelled, a jammed label dropped, each version
+  # measured on its own, as in cwr_figure() (cwr_label_end_ticks(), figures.R);
+  # the desktop after the phone is made from it, so neither takes the other's
+  phone_plot <- cwr_label_end_ticks(phone_plot, id, phone_width, phone_height, 96)
+  plot <- cwr_label_end_ticks(plot, id, width, height, 96)
   # A chart drawn with cwr_right_axis() keeps its numbers inside the panel,
   # right-aligned with the gridlines, on the phone too
   phone_plot <- cwr_phone_right_axis(phone_plot, phone_width)
+  # A legend inside the panel shrinks with the other in-plot text, as in
+  # cwr_figure()
+  phone_plot <- cwr_legend_defaults(phone_plot)
+  phone_plot <- cwr_inside_legend_text(phone_plot, phone_text_scale)
 
   # A plot area never squeezed by the notes, as in cwr_figure()
   # (cwr_hold_plot_area(), figures.R). The phone's height is settled first,
@@ -93,6 +110,13 @@ cwr_interactive <- function(plot, id, alt, caption = NULL, number = NULL, part_o
   # as in cwr_figure() (cwr_fit_gridline_gaps(), figures.R)
   plot <- cwr_fit_gridline_gaps(plot, width, height, 96, "desktop")
   phone_plot <- cwr_fit_gridline_gaps(phone_plot, phone_width, phone_height, 96, "phone")
+  # Fitted again to the final gridlines, and the end values coloured or not on
+  # both versions at once, as in cwr_figure() (left_axis.R)
+  plot <- cwr_fit_left_axis(plot, width)
+  phone_plot <- cwr_fit_left_axis(phone_plot, phone_width, phone_text_scale)
+  colour_option <- cwr_end_values_colour(plot, phone_plot, width, height, phone_width, phone_height,
+                                         96, phone_text_scale, phone_point_scale)
+  if (!is.null(colour_option)) on.exit(options(colour_option), add = TRUE)
 
   # What every hover does: the tooltip in the house font on a white card, and
   # round points sharing the hovered data_id made visible. A line chart draws
@@ -174,8 +198,13 @@ cwr_interactive <- function(plot, id, alt, caption = NULL, number = NULL, part_o
                                      phone_width, phone_height, phone_text_scale,
                                      phone_point_scale = phone_point_scale)
   on.exit(line_labels$restore(), add = TRUE)
+  # A map's labels from cwr_map_labels(), as in cwr_figure() (maps.R)
+  map_labels <- cwr_fit_map_labels(plot, phone_plot, width, height,
+                                   phone_width, phone_height, 96, id)
+  on.exit(map_labels$restore(), add = TRUE)
 
   line_labels$desktop()
+  map_labels$desktop()
   # Bar labels inside their bars where they fit, measured on each drawing, as
   # in cwr_figure() (cwr_set_panel_mm(), in figures.R)
   panel_option <- cwr_set_panel_mm(plot, width, height, 96)
@@ -202,6 +231,7 @@ cwr_interactive <- function(plot, id, alt, caption = NULL, number = NULL, part_o
   phone_gap_option <- options(cwr.gap = phone_gap, cwr.phone = TRUE, cwr.text_scale = phone_text_scale,
                                cwr.point_scale = phone_point_scale)
   line_labels$phone()
+  map_labels$phone()
   cwr_set_panel_mm(phone_plot, phone_width, phone_height, 96)
   phone_widget <- make_widget(phone_plot, phone_width, phone_height, "phone")
   options(phone_gap_option)

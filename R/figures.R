@@ -295,6 +295,94 @@ cwr_phone_one_column <- function(plot, id = "") {
 # taller where they would be shorter.
 cwr_phone_min_panel <- 2.0
 
+# ---- A boxed column's heading on the phone ----------------------------------------
+# On a phone, the heading of a boxed second column ("% of permitted") moves from
+# its place above the column to the bottom row, on one line, just left of that
+# row's box (Greg, 2026-12-18, a stock rule). Above the column it needs room
+# beside the last x axis number, which on a 4.2 in phone took about 0.4 of the
+# axis in extra right-hand room; on the bottom row it needs none, so the axis
+# runs wider. The bottom row of a ranked chart holds its smallest value, so the
+# space left of its box is empty. The desktop keeps the heading above the
+# column (rule 4a).
+#
+# cwr_figure() does it to every phone version, so a chunk sets nothing. A
+# heading is a label layer drawn at x = Inf and y = Inf (annotate(), or a
+# geom_label() with aes(x = Inf, y = Inf), as the five boxed-column templates
+# draw it); the column is a label layer at x = Inf on the rows. On panels, the
+# heading moves to the bottom row of the panel it was in. Its gap from the box
+# is set in millimetres on the page, from the two boxes' measured widths, so it
+# holds whatever the axis: hjust above 1 moves a label left of its anchor by
+# that share of its own box.
+cwr_column_heading_gap <- 1.5   # mm between the heading and the bottom box
+
+cwr_phone_column_heading <- function(plot, text_scale) {
+  is_label <- map_lgl(plot$layers, \(layer) inherits(layer$geom, "GeomLabel"))
+  if (sum(is_label) < 2) return(plot)
+
+  built <- ggplot_build(plot)
+  at_inf <- \(v) length(v) > 0 && all(is.infinite(v) & v > 0)
+  label_layers <- which(is_label)
+  headings <- keep(label_layers, \(i) at_inf(built$data[[i]]$x) && at_inf(built$data[[i]]$y))
+  columns <- keep(label_layers, \(i) at_inf(built$data[[i]]$x) && any(is.finite(built$data[[i]]$y)))
+  if (length(headings) == 0 || length(columns) == 0) return(plot)
+
+  # A box is its text plus label.padding either side; padding given in lines
+  # is that many times the font size (measured on a drawn box, 2026-12-18)
+  box_mm <- function(layer, text) {
+    size <- (layer$aes_params$size %||% GeomLabel$default_aes$size) * text_scale
+    padding <- layer$geom_params$label.padding %||% unit(0.25, "lines")
+    padding_mm <- if (grid::unitType(padding)[1] == "lines") {
+      as.numeric(padding)[1] * size * .pt * 25.4 / 72
+    } else {
+      grid::convertWidth(padding[1], "mm", valueOnly = TRUE)
+    }
+    cwr_text_mm(text, size) + 2 * padding_mm
+  }
+
+  # The bottom row's box in each panel
+  column_layer <- plot$layers[[columns[1]]]
+  bottom <- built$data[[columns[1]]] |>
+    filter(is.finite(y)) |>
+    slice_min(y, by = PANEL, with_ties = FALSE) |>
+    select(PANEL, y, box_label = label)
+
+  # The facet columns, so a heading stays in its own panel
+  layout <- built$layout$layout
+  facet_columns <- setdiff(names(layout), c("PANEL", "ROW", "COL", "SCALE_X", "SCALE_Y"))
+
+  for (i in headings) {
+    old <- plot$layers[[i]]
+    heading <- built$data[[i]] |>
+      distinct(PANEL, label) |>
+      inner_join(bottom, by = "PANEL") |>
+      mutate(label = str_squish(str_replace_all(label, "\n", " ")))
+    if (nrow(heading) == 0) next
+    heading_box <- box_mm(old, heading$label)
+    bottom_box <- box_mm(column_layer, heading$box_label)
+
+    new_data <- layout[match(heading$PANEL, layout$PANEL), facet_columns, drop = FALSE] |>
+      as_tibble() |>
+      mutate(
+        x = Inf,
+        y = heading$y,
+        label = heading$label,
+        hjust = 1 + (bottom_box + cwr_column_heading_gap) / heading_box
+      )
+
+    # A copy of the layer, so the desktop plot's own (shared, ggproto objects
+    # being environments) is not touched; its look - size, fill, colour,
+    # padding - carries over
+    moved <- ggproto(NULL, old)
+    moved$data <- new_data
+    moved$mapping <- aes(x = x, y = y, label = label, hjust = hjust)
+    moved$aes_params <- old$aes_params[setdiff(names(old$aes_params), c("x", "y", "label", "hjust", "vjust"))]
+    moved$aes_params$vjust <- 0.5
+    moved$inherit.aes <- FALSE
+    plot$layers[[i]] <- moved
+  }
+  plot
+}
+
 # ---- Panel headings the same distance above their top gridlines ----------------
 # On a chart of panels each with its own y scale, every heading sits the same
 # distance above its panel's top gridline (Greg, 2026-10-06: "I'd like it to be
@@ -473,6 +561,13 @@ cwr_measure_panel <- function(plot, width, height, dpi, labels, panel = NULL) {
       select(x, y, radius)
   }) |>
     list_rbind()
+  # The reference lines drawn in the panel (geom_hline() and geom_vline(): a
+  # zero line, an index's black 100, an average), for cwr_line_labels() to
+  # keep names well clear of, as it keeps them clear of the x-axis line
+  ref_lines <- \(geom, column) map2(plot$layers, built$data, \(layer, data) {
+    if (!inherits(layer$geom, geom) || !all(c(column, "PANEL") %in% names(data))) return(NULL)
+    data |> filter(as.integer(PANEL) == .env$panel) |> pull(all_of(column)) |> as.numeric()
+  }) |> unlist()
   list(
     x_range = params$x.range,
     y_range = params$y.range,
@@ -480,7 +575,11 @@ cwr_measure_panel <- function(plot, width, height, dpi, labels, panel = NULL) {
     height_mm = height_mm,
     label_mm = set_names(label_mm, labels$label),
     breaks = breaks[!is.na(breaks)],
-    markers = if (is.null(markers) || nrow(markers) == 0) NULL else markers
+    markers = if (is.null(markers) || nrow(markers) == 0) NULL else markers,
+    hlines = ref_lines("GeomHline", "yintercept"),
+    vlines = ref_lines("GeomVline", "xintercept"),
+    # the lineyleft chart's axis numbers, for line names to keep off (left_axis.R)
+    obstacles = cwr_left_number_boxes(plot, params, width_mm, height_mm)
   )
 }
 
@@ -492,8 +591,10 @@ cwr_measure_panel <- function(plot, width, height, dpi, labels, panel = NULL) {
 # desktop dumbbell were 2.4 cm apart on the phone. The value axis is the one
 # checked: x on a chart whose y axis is categories (dumbbells, lollipops,
 # horizontal bars), y on any other. A time axis is never given extra steps -
-# its breaks are the periods the data report (rule 4b) - and nor are maps or
-# charts of several panels.
+# its breaks are the periods the data report (rule 4b) - and nor are maps.
+# Panels that share one value scale (facet_wrap() without free scales on that
+# axis) are measured on the first panel and stepped together (Greg,
+# 2026-12-12); panels with value scales of their own are left alone.
 #
 # The largest gap allowed, in cm, by version and axis. Change them here and
 # nowhere else.
@@ -530,17 +631,20 @@ cwr_min_gridline_gap_y <- 1.0
 # A chart read by position rather than length - a dumbbell, an arrow chart, a
 # dot with its interval - may mark its plot with cwr_range_start() (below).
 # Its axis then starts by the house rule (cwr-charts rule 6e, Greg 2026-11-14)
-# at the highest gridline at least half a step below the lowest point, worked
+# at the highest gridline at least half a step below the lowest point (at the
+# first gridline at or below it, when the point is below zero), worked
 # out for the step finally drawn on each version, and may move up as well as
 # down. Each version follows the rule for its own gridlines, so a phone with
 # coarser gridlines may start lower than the desktop (Greg, 2026-11-14: the
 # charts must follow the rule as written).
 cwr_fit_gridline_gaps <- function(plot, width, height, dpi, version) {
   built <- ggplot_build(plot)
-  if (length(built$layout$panel_params) != 1) return(plot)
   coords <- plot$coordinates
   if (!inherits(coords, "CoordCartesian") || inherits(coords, c("CoordFlip", "CoordSf"))) return(plot)
   axis <- if (inherits(built$layout$panel_scales_y[[1]], "ScaleDiscrete")) "x" else "y"
+  # ggplot2 keeps one scale for panels that share it, one each for panels that
+  # do not: more than one means each panel has gridlines of its own
+  if (length(built$layout[[str_c("panel_scales_", axis)]]) != 1) return(plot)
   scale_built <- built$layout[[str_c("panel_scales_", axis)]][[1]]
   if (!inherits(scale_built, "ScaleContinuous") ||
       inherits(scale_built, c("ScaleContinuousDate", "ScaleContinuousDatetime"))) return(plot)
@@ -657,8 +761,9 @@ cwr_fit_gridline_gaps <- function(plot, width, height, dpi, version) {
   }
 
   # The round steps finer than the present one, coarsest first (none under
-  # 3 mm, which no axis could label)
-  nice <- sort(unique(as.vector(outer(c(1, 2, 2.5, 5), 10^(-6:9)))), decreasing = TRUE)
+  # 3 mm, which no axis could label). The powers run to trillions, since an axis
+  # may be in raw litres or dollars with its labels scaled to billions
+  nice <- sort(unique(as.vector(outer(c(1, 2, 2.5, 5), 10^(-6:14)))), decreasing = TRUE)
   # A range-based axis (cwr_range_start()) tries more:
   #   - its present step, with a new start, even one outside the round steps
   #     (scales' own choice of 4);
@@ -784,8 +889,9 @@ cwr_fit_gridline_gaps <- function(plot, width, height, dpi, version) {
 # gridline: 60.2 with gridlines every 2 starts at 58, not 60 (Greg,
 # 2026-11-14). Never below zero when every point is at or above it: a lowest
 # point less than half a step above zero starts the axis at 0, where its black
-# line stands. (Points below zero - a fall - start the axis below it, zero
-# staying on the grid.)
+# line stands. Points below zero - a fall - start the axis at the first
+# gridline at or below the lowest point, with no half-step margin, zero
+# staying on the grid (Greg, 2026-12-15).
 #
 # Three ways to call it:
 #   - with numbers, cwr_range_start(lowest, step), it returns the start;
@@ -804,8 +910,13 @@ cwr_range_start <- function(lowest = NULL, step = NULL) {
     lowest@meta$cwr_range_start <- TRUE
     return(lowest)
   }
+  # Points below zero: the first gridline at or below the lowest point. The
+  # half-step margin is only for an axis cut above zero; below zero it pushed
+  # the start a whole step past the data (-32.9 by 50s started at -100 - Greg,
+  # 2026-12-15: "This house rule makes no sense")
+  if (lowest < 0) return(floor(lowest / step + 1e-9) * step)
   start <- floor((lowest - step / 2) / step + 1e-9) * step
-  if (lowest >= 0) max(0, start) else start
+  max(0, start)
 }
 
 # What `+ cwr_range_start()` does: marks the plot it is added to. (ggplot2
@@ -918,6 +1029,57 @@ cwr_points_over_lines <- function(plot) {
   if (length(move) == 0) return(plot)
   plot$layers <- append(plot$layers[-move], plot$layers[move], after = first_point - 1)
   plot
+}
+
+# A legend given its own row (legend.position = "top") starts at the left edge
+# of the plot area, never out over the y axis labels (Greg, 2026-12-12, a stock
+# rule). theme_cwr() says so too, but charts drawn before the rule carry
+# legend.location = "plot", which lines the legend up with the title; this puts
+# it right on every chart, so no chart sets it.
+#
+# The theme's small keys (0.8 of a line) are sized for squares of colour. A
+# line's key needs room to show its dashes, and a heatmap's colour bar is five
+# keys long with its numbers beneath it, so both keep ggplot2's width, 1.2
+# lines. A chart that sets legend.key.width itself is left alone.
+cwr_legend_defaults <- function(plot) {
+  # Is there a scale for this aesthetic, of one of these kinds?
+  has_scale <- \(aesthetic, kinds) some(
+    plot$scales$scales,
+    \(s) any(aesthetic %in% s$aesthetics) && inherits(s, kinds)
+  )
+  colour_bar <- has_scale(c("fill", "colour"), c("ScaleContinuous", "ScaleBinned"))
+  # Lines, unless the legend also holds squares (bars with a line over them)
+  lines <- some(plot$layers, \(l) inherits(l$geom, c("GeomPath", "GeomSegment"))) &&
+    !has_scale("fill", "ScaleDiscrete")
+  if ((colour_bar || lines) && is.null(plot$theme$legend.key.width)) {
+    plot <- plot + theme(legend.key.width = unit(1.2, "lines"))
+  }
+
+  if (!identical(calc_element("legend.position", theme_get() + plot$theme), "top")) return(plot)
+  plot + theme(
+    legend.location = "panel",
+    legend.justification.top = "left",
+    legend.margin = margin(0, 0, 0, 0)
+  )
+}
+
+# A legend inside the panel is in-plot text, so its words are drawn at the
+# in-plot size, label_size (chart_helpers.R), smaller than the axis numbers
+# (Greg, 2026-12-09, a stock rule: "In-plot font size should not be as big as
+# axis label fonts"), and shrink with it on the phone. theme_cwr() floats the
+# legend just above the panel
+# (legend.position.inside = c(0, 1.02)); a chart that moves it into the panel
+# gives a spot with both coordinates between 0 and 1, and that is what is
+# tested here. `scale` is the phone's text scale, so the legend shrinks with
+# the other in-plot text on the phone. cwr_figure() and cwr_interactive() run
+# it on each version, so a chart sets no legend size itself.
+cwr_inside_legend_text <- function(plot, scale = 1) {
+  theme <- theme_get() + plot$theme
+  position <- calc_element("legend.position", theme)
+  spot <- calc_element("legend.position.inside", theme)
+  inside <- identical(position, "inside") && length(spot) == 2 && all(between(spot, 0, 1))
+  if (!inside) return(plot)
+  plot + theme(legend.text = element_text(size = label_size * .pt * scale))
 }
 
 # Finds every label layer made from cwr_line_labels() or cwr_point_labels()
@@ -1338,6 +1500,174 @@ cwr_check_label_units <- function(plot, id, version) {
   }, error = \(e) invisible(NULL))
 }
 
+# ---- The first and last x ticks are always labelled -------------------------------
+# Never leave the first or last tick on the x axis unlabelled (Greg,
+# 2026-12-10, a stock rule, the first tick that day and the last soon after:
+# "should likely have same rule for other end of axis"). A time axis labelled
+# every five years with a minor tick every year starts or ends on a bare short
+# tick whenever the data start or end between labels - rent changes from
+# 1991 to 2026 under labels at 1995, 2000 ... 2025 - and the reader has to
+# count to find the first or last year. So when the first tick drawn is a
+# minor one, it becomes a major tick: long, and labelled like the rest, even
+# though it breaks the step (1991, 1995, 2000 ...). The last tick is treated
+# the same only when more than two ticks follow the last regular label
+# (cwr_last_tick_run): ... 2020, 2025, 2028; data to 2026 or 2027 end on a
+# bare tick close enough to 2025 to read (Greg, 2026-12-10). The last regular
+# label is never dropped for it, however close (on the phone, 25 and 28 about
+# 2 mm apart). Done for
+# every chart by cwr_figure() and cwr_interactive(), on each version (a
+# phone-only x scale in `phone` is fixed too); on the phone after its years
+# are shortened, so the first label is the full year (1991, 95, 2000).
+#
+# Where the new first label would jam against its neighbour - data from 1993 under
+# labels at 1995, 2000 ... - that neighbour's label is dropped and its tick
+# goes back to a short one: 1993, 2000, 2005 (Greg, 2026-12-10: "drop jammed
+# label"). Jammed means less than
+# cwr_min_end_label_space (2.5 mm) of clear space between the two, measured
+# on the version being drawn at `width` x `height` in, so the phone may drop a
+# label the desktop keeps. A new label that would read the same as its
+# neighbour's (a monthly series labelled by year, ending in October under a
+# January "2026") is not added: it would name the year twice.
+#
+# The chart's minor ticks stay where they were: the scale's minor breaks are
+# fixed to the ones drawn, so the new breaks do not move them. A scale whose
+# labels are typed out (a character vector) is left alone, since a new break
+# would have no label to take; the render says so. Reads the ticks ggplot2
+# reports for the first panel (get_guide_data()), so it covers number and date
+# axes alike and nothing is done where no minor ticks are drawn.
+cwr_label_end_ticks <- function(plot, id = "", width = 8.3, height = 5, dpi = 288) {
+  ticks <- tryCatch(get_guide_data(plot, "x"), error = \(e) NULL)
+  if (is.null(ticks) || !all(c(".type", ".value", "x") %in% names(ticks))) return(plot)
+  # The ticks inside the panel, left to right
+  ticks <- ticks |>
+    filter(is.finite(x), x >= 0, x <= 1) |>
+    arrange(x)
+  if (nrow(ticks) == 0) return(plot)
+  # Which ends are bare minor ticks. The last only counts when more than
+  # cwr_last_tick_run ticks follow the last regular label: 2026 after a 2025
+  # label stays bare, 2028 is labelled (see cwr_last_tick_run below)
+  last_major <- suppressWarnings(max(ticks$.value[ticks$.type == "major"]))
+  ends <- c(
+    first = ticks$.type[1] == "minor",
+    last = ticks$.type[nrow(ticks)] == "minor" && sum(ticks$.value > last_major) > cwr_last_tick_run
+  )
+  ends <- names(ends)[ends]
+  if (length(ends) == 0) return(plot)
+
+  scale <- plot$scales$get_scales("x")
+  if (is.null(scale) || !inherits(scale, "ScaleContinuous")) return(plot)
+  if (is.character(scale$labels) || is.expression(scale$labels)) {
+    cat("WARNING - ", id, ": the ", str_flatten(ends, " and "), " x tick is unlabelled, and the ",
+        "scale's labels are typed out, so no label can be added to it. Give the scale a ",
+        "labelling function, or a break and label at that tick (cwr-charts rule 4f).\n",
+        sep = "", file = stderr())
+    return(plot)
+  }
+
+  # Back from ggplot2's internal numbers to the scale's own (dates stay dates)
+  untransform <- tryCatch(scale$get_transformation()$inverse, error = \(e) scale$trans$inverse)
+  majors <- ticks |> filter(.type == "major") |> pull(.value)
+  minors <- ticks |> filter(.type == "minor") |> pull(.value)
+  with_breaks <- function(breaks) {
+    labelled <- scale$clone()
+    labelled$breaks <- untransform(sort(unique(breaks)))
+    labelled$minor_breaks <- untransform(sort(unique(c(minors, majors))))
+    suppressMessages(plot + labelled)
+  }
+  end_value <- c(first = ticks$.value[1], last = ticks$.value[nrow(ticks)])
+
+  breaks <- majors
+  labelled <- plot
+  added <- character(0)
+  for (end in ends) {
+    trial <- with_breaks(c(breaks, end_value[[end]]))
+    pair <- cwr_end_label_pair(trial, end)
+    # Not added where it would print the same label as its neighbour
+    if (!is.null(pair) && identical(pair$.label[1], pair$.label[2])) next
+    breaks <- c(breaks, end_value[[end]])
+    labelled <- trial
+    added <- c(added, end)
+    # The neighbour's label dropped where the two jam on this version - at the
+    # first end only: at the last, the last regular label always stays (Greg,
+    # 2026-12-10: "I also want the last standard major tick labelled in those
+    # cases"), and it is three or more ticks away there (cwr_last_tick_run)
+    if (end == "last") next
+    clear <- cwr_end_label_space(labelled, width, height, dpi, end)
+    if (!is.na(clear) && clear < cwr_min_end_label_space - cwr_label_space_slack &&
+        length(breaks) > 2 && !is.null(pair)) {
+      breaks <- setdiff(breaks, pair$.value[2])
+      labelled <- with_breaks(breaks)
+    }
+  }
+  if (length(added) > 0) labelled@meta$cwr_end_ticks <- added
+  labelled
+}
+
+# The last tick is labelled only when more than this many ticks follow the
+# last regular label (Greg, 2026-12-10: "only do it at the end if there's more
+# than two ticks after regular major tick"): data to 2026 or 2027 under a 2025
+# label end on a bare tick, close enough to the label to read; data to 2028
+# get a 2028 label
+cwr_last_tick_run <- 2
+
+# The clear space a first or last label needs before its neighbour, in mm:
+# less than the 3.5 mm between other labels (cwr_min_label_space), since a
+# first label four years before a round one ("1991" and "95", about 3 mm apart
+# on the phone) reads plainly (Greg, 2026-12-10: "Lower to 2.5 mm")
+cwr_min_end_label_space <- 2.5
+# Measurements land a few hundredths of a mm either side of a limit, so a gap
+# is jammed only when it is this much under it
+cwr_label_space_slack <- 0.1
+
+# The labelled ticks at one end of the x axis: the end's own, then its
+# neighbour's (with .value, .label and x); NULL when there are not two
+cwr_end_label_pair <- function(plot, end) {
+  tryCatch({
+    ticks <- get_guide_data(plot, "x") |>
+      filter(.type == "major", is.finite(x), x >= 0, x <= 1, !is.na(.label)) |>
+      arrange(x)
+    if (nrow(ticks) < 2) return(NULL)
+    rows <- if (end == "first") 1:2 else nrow(ticks) - 0:1
+    ticks |> slice(rows) |> mutate(.label = as.character(.label))
+  }, error = \(e) NULL)
+}
+
+# The clear space, in mm, between the label at one end of the x axis and its
+# neighbour, as drawn at `width` x `height` in; NA when it cannot be measured
+cwr_end_label_space <- function(plot, width, height, dpi = 288, end = "first") {
+  tryCatch({
+    pair <- cwr_end_label_pair(plot, end)
+    if (is.null(pair)) return(NA_real_)
+    no_labels <- tibble(label = character(), fontface = character(), size = numeric(), family = character())
+    panel <- cwr_measure_panel(plot, width, height, dpi, no_labels, panel = 1)
+    position <- plot$scales$get_scales("x")$position
+    size <- calc_element(str_c("axis.text.x.", position), complete_theme(plot$theme))$size / .pt
+    widths <- cwr_text_mm(pair$.label, size)
+    abs(pair$x[2] - pair$x[1]) * panel$width_mm - sum(widths) / 2
+  }, error = \(e) NA_real_)
+}
+
+# A safety check on the drawn chart: each label added by
+# cwr_label_end_ticks() still clear of its neighbour once the version's real
+# height is known (it was measured at a guessed one). A warning here means the
+# two still jam after the neighbour's label was dropped - labels too close
+# together for the axis as a whole.
+cwr_check_end_ticks <- function(plot, id, version, width, height, dpi = 288) {
+  ends <- tryCatch(plot@meta$cwr_end_ticks, error = \(e) NULL)
+  # The first end only: at the last, the last regular label is kept by choice
+  # beside the new one (cwr_label_end_ticks() above)
+  for (end in intersect(ends, "first")) {
+    clear <- cwr_end_label_space(plot, width, height, dpi, end)
+    if (!is.na(clear) && clear < cwr_min_end_label_space - cwr_label_space_slack) cat(
+      "WARNING - ", id, " (", version, "): the ", end, " x label is only ", round(clear, 1),
+      " mm from its neighbour (", cwr_min_end_label_space, " mm wanted), even with a label ",
+      "dropped (cwr-charts rule 4f). The axis's labels are too close together: thin them.\n",
+      sep = "", file = stderr()
+    )
+  }
+  invisible(NULL)
+}
+
 # Years on the phone's x axis in the Economist's style, a house standard
 # (Greg, 2026-10-04): the first year in full, then the last two digits, and a
 # new century's first year in full again - 2021, 26, 31; 1996, 2001, 06 - by
@@ -1535,21 +1865,27 @@ cwr_numbered <- function() {
 # Pass phone_point_scale = 1 to keep a chart's points at their desktop size.
 # A sixth: years on the x axis are written the Economist's way, 2021, 26, 31
 # (cwr_phone_year_labels()). A seventh: panels go in one column, each at least
-# cwr_phone_min_panel tall (cwr_phone_one_column()).
+# cwr_phone_min_panel tall (cwr_phone_one_column()). An eighth: a boxed
+# column's heading moves to the bottom row, beside its box
+# (cwr_phone_column_heading()).
 # Anything else that only the phone version needs goes in `phone`, a list of
 # ggplot pieces added to it with `+`, for example:
 #   phone = list(scale_x_date(date_breaks = "2 years", date_labels = "%Y"))
 #   phone = list(theme(legend.position = "none"))
+# A picture whose phone version is a different drawing, not the same one with
+# pieces added - a diagram laid out afresh for half the width - passes that
+# drawing whole in `phone_version` (fig-closed-loop in water-usage-aggregates).
 cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = NULL,
                        width = 8.3, height = NULL,
                        phone_width = 4.2, phone_height = NULL,
-                       phone = list(), phone_text_scale = 0.8, phone_point_scale = 0.65, phone_gap = 1,
+                       phone = list(), phone_version = NULL,
+                       phone_text_scale = 0.8, phone_point_scale = 0.65, phone_gap = 1,
                        row_height = cwr_row_height,
                        phone_row_height = cwr_phone_row_height,
                        label_width = cwr_label_width,
                        phone_label_width = cwr_phone_label_width,
                        dpi = 288, draft_phone = FALSE) {
-  stopifnot(str_starts(id, "fig-"))
+  stopifnot(str_detect(id, "^fig[a-z]?-"))   # fig-, or figa- for an Appendix A chart (posts/_metadata.yml)
 
   # Note keys in the title and subtitle match the numbered notes (chart_helpers.R)
   cwr_check_note_keys(plot, id)
@@ -1559,6 +1895,11 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
   plot <- cwr_add_point_leaders(plot)
   # Points drawn over the zero line and other reference lines (above)
   plot <- cwr_points_over_lines(plot)
+  # A legend in its own row starts at the plot area's left edge, its keys wide
+  # enough for what they show, and one inside
+  # the panel is drawn at the in-plot text size (both above)
+  plot <- cwr_legend_defaults(plot)
+  plot <- cwr_inside_legend_text(plot)
 
   # Posts are numbered, standing pages are not (cwr_numbered() below)
   number <- number %||% cwr_numbered()
@@ -1599,17 +1940,29 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
   # element_textbox_simple() (ggtext) is element_markdown() with word wrap.
   # theme() merges with what the plot already has, so only the named
   # properties change (the right-axis text keeps its size and vjust).
-  phone_plot <- plot + cwr_phone_theme(phone_width)
+  phone_plot <- (phone_version %||% plot) + cwr_phone_theme(phone_width)
 
   # Per-chart phone adjustments supplied by the caller
   for (piece in phone) phone_plot <- phone_plot + piece
   # Panels in one column, one under the other (cwr_phone_one_column() above)
   phone_plot <- cwr_phone_one_column(phone_plot, id)
+  # A boxed column's heading on the bottom row, beside its box (above)
+  phone_plot <- cwr_phone_column_heading(phone_plot, phone_text_scale)
   # Years on the x axis in the Economist's style (2021, 26, 31)
   phone_plot <- cwr_phone_year_labels(phone_plot)
+  # A lineyleft chart's room fitted to the phone: its numbers, end values and
+  # margins (cwr_fit_left_axis(), left_axis.R); any other chart passes through
+  phone_plot <- cwr_fit_left_axis(phone_plot, phone_width, phone_text_scale)
+  # The first and last x ticks labelled, never bare minor ticks, a jammed label
+  # dropped - measured on the phone, at its height when given (above)
+  phone_plot <- cwr_label_end_ticks(phone_plot, id, phone_width, phone_height %||% 4.5, dpi)
   # A chart drawn with cwr_right_axis() keeps its numbers inside the panel,
   # right-aligned with the gridlines, on the phone too
   phone_plot <- cwr_phone_right_axis(phone_plot, phone_width)
+  # The same for the phone, whose `phone` list may have moved the legend; one
+  # inside the panel shrinks with the other in-plot text
+  phone_plot <- cwr_legend_defaults(phone_plot)
+  phone_plot <- cwr_inside_legend_text(phone_plot, phone_text_scale)
 
   # Long category names wrap - past 30 characters on the desktop, past 15
   # ("Crime in Canada") on the phone - which narrows the label column and
@@ -1620,6 +1973,11 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
   # phone_label_width = Inf to keep a chart's names on one line.
   desktop_wrap <- cwr_wrap_category_labels(plot, label_width)
   desktop_plot <- desktop_wrap$plot
+  # A lineyleft chart's room fitted to the desktop (left_axis.R)
+  desktop_plot <- cwr_fit_left_axis(desktop_plot, width)
+  # The first and last x ticks labelled, a jammed label dropped - measured on the
+  # desktop, at its height when given (cwr_label_end_ticks() above)
+  desktop_plot <- cwr_label_end_ticks(desktop_plot, id, width, height %||% 5, dpi)
   desktop_thickness <- 1
   if (desktop_wrap$lines > 1 && missing(row_height)) {
     wrapped_depth <- cwr_wrapped_depth(desktop_wrap$lines, cwr_wrapped_row_height)
@@ -1660,6 +2018,13 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
   # are placed against the gridlines drawn
   desktop_plot <- cwr_fit_gridline_gaps(desktop_plot, width, height, dpi, "desktop")
   phone_plot <- cwr_fit_gridline_gaps(phone_plot, phone_width, phone_height, dpi, "phone")
+  # A lineyleft chart fitted again to its final gridlines, and its end values
+  # coloured or not on both versions at once (left_axis.R)
+  desktop_plot <- cwr_fit_left_axis(desktop_plot, width)
+  phone_plot <- cwr_fit_left_axis(phone_plot, phone_width, phone_text_scale)
+  colour_option <- cwr_end_values_colour(desktop_plot, phone_plot, width, height, phone_width, phone_height,
+                                         dpi, phone_text_scale, phone_point_scale)
+  if (!is.null(colour_option)) on.exit(options(colour_option), add = TRUE)
 
   # Deeper rows (wrapped names, above) would draw thicker bars, since a bar's
   # thickness is a share of its row. Thin them by the same factor, in place,
@@ -1687,9 +2052,15 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
                                      phone_width, phone_height, phone_text_scale,
                                      phone_point_scale = phone_point_scale, dpi = dpi)
   on.exit(line_labels$restore(), add = TRUE)
+  # A map's labels from cwr_map_labels(), placed well inside their shapes and
+  # sized on each version (cwr_fit_map_labels(), maps.R; cwr-charts rule 12a)
+  map_labels <- cwr_fit_map_labels(desktop_plot, phone_plot, width, height,
+                                   phone_width, phone_height, dpi, id)
+  on.exit(map_labels$restore(), add = TRUE)
 
   set_thickness(desktop_thickness)
   line_labels$desktop()
+  map_labels$desktop()
   # Panel headings the same distance above their top gridlines, the image
   # taller by the space added (cwr_even_heading_gaps() above)
   desktop_out <- cwr_even_heading_gaps(desktop_plot, width, height, dpi)
@@ -1703,6 +2074,8 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
   cwr_check_line_names(desktop_plot, id, "desktop", width, height, dpi)
   # Numbers in the plot in the same units as their axis (see above)
   cwr_check_label_units(desktop_plot, id, "desktop")
+  # An added first or last x label clear of its neighbour (cwr_check_end_ticks() above)
+  cwr_check_end_ticks(desktop_plot, id, "desktop", width, height, dpi)
 
   # Shrink text geoms for the phone. Layers are ggproto objects, which behave
   # like references: the phone plot and the desktop plot share them. So the
@@ -1727,6 +2100,7 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
 
   set_thickness(phone_thickness)
   line_labels$phone()
+  map_labels$phone()
   # A gap written in data units is half as wide on a phone, where the same
   # scale is drawn across half the width, so a label nudged clear of its point
   # on a desktop can end up touching it. A chart writes such a gap as
@@ -1744,6 +2118,7 @@ cwr_figure <- function(plot, id, alt, caption = NULL, number = NULL, part_of = N
          dpi = dpi, bg = "white", device = ragg::agg_png)
   cwr_check_line_names(phone_plot, id, "phone", phone_width, phone_height, dpi)
   cwr_check_label_units(phone_plot, id, "phone")
+  cwr_check_end_ticks(phone_plot, id, "phone", phone_width, phone_height, dpi)
   options(phone_gap_option)
   options(panel_option)
 

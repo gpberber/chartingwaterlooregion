@@ -165,7 +165,7 @@ cwr_detailed_sources_table <- function() {
     mutate(across(c(figure, source), as.character))
 
   # "Figure", or "Figure or table" in a post whose gt tables are listed too
-  first_column <- if (any(str_starts(rows$figure, "tbl-"))) "Figure or table" else "Figure"
+  first_column <- if (any(str_detect(rows$figure, "^tbl[a-z]?-"))) "Figure or table" else "Figure"
 
   # A "|" inside a cell would end it early
   escape <- \(x) str_replace_all(replace_na(x, ""), fixed("|"), "\\|")

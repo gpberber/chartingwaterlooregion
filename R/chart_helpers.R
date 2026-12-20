@@ -112,7 +112,8 @@ cwr_bar_width <- function(width = 0.7, max_mm = 12, bars = 1) {
 # ggsave()). systemfonts::string_width() is not used: on this machine it
 # matched a different Inter and measured "2.8" at 6.3 mm, which ragg draws at
 # 4.8 mm (2026-10-13).
-cwr_text_mm <- function(label, size) {
+# `fontface` "bold" measures bold text (the lineyleft chart's end values).
+cwr_text_mm <- function(label, size, fontface = "plain") {
   label <- replace_na(as.character(label), "")
   if (length(label) == 0) return(numeric(0))
   previous_device <- dev.cur()
@@ -124,7 +125,8 @@ cwr_text_mm <- function(label, size) {
     unlink(file)
   })
   map_dbl(label, \(text) {
-    convertWidth(grobWidth(textGrob(text, gp = gpar(fontfamily = cwr_font(), fontsize = size * .pt))),
+    convertWidth(grobWidth(textGrob(text, gp = gpar(fontfamily = cwr_font(), fontsize = size * .pt,
+                                                    fontface = fontface))),
                  "mm", valueOnly = TRUE)
   })
 }
@@ -152,7 +154,7 @@ cwr_text_mm <- function(label, size) {
 #   cwr_label(
 #     data = top_row,
 #     aes(x = percent, y = district, label = year),
-#     colour = "grey30", size = label_size * 0.8, fontface = "bold"
+#     colour = "grey30", size = 3.2, fontface = "bold"
 #   )
 #
 # Text drawn inside a filled bar stays geom_text(): the bar is its background,
@@ -184,7 +186,7 @@ cwr_label <- function(..., bg.colour = "white", bg.r = 0.15) {
 #   cwr_label_repel(
 #     data = labelled_points,
 #     aes(x = income, y = rent, label = place),
-#     colour = "grey30", size = label_size * 0.8
+#     colour = "grey30", size = 3.2
 #   )
 cwr_label_repel <- function(..., bg.colour = "white", bg.r = 0.15, seed = 1,
                             box.padding = 0.3, point.padding = 0.2,
@@ -369,9 +371,10 @@ cwr_caption <- function(source, credit = FALSE, notes = NULL, unnumbered = NULL,
 
   # A gt table has no cwr_figure() to log its sources, so a caption written in
   # a chunk labelled "tbl-..." - which is what makes Quarto number the table -
-  # logs itself under that label. Outside a render there is no label.
+  # logs itself under that label ("tbla-..." in Appendix A, posts/_metadata.yml).
+  # Outside a render there is no label.
   label <- knitr::opts_current$get("label")
-  if (isTRUE(str_starts(label, "tbl-"))) cwr_log_caption(caption, label)
+  if (isTRUE(str_detect(label, "^tbl[a-z]?-"))) cwr_log_caption(caption, label)
 
   caption
 }
@@ -558,7 +561,7 @@ cwr_stack_keys <- function(data, x, y, fill, labels, colours, width = 0.7,
     geom_text(
       data = keys,
       aes(x = x, y = y, label = label, hjust = hjust, vjust = vjust, colour = I(colour)),
-      inherit.aes = FALSE, size = label_size * 0.8
+      inherit.aes = FALSE, size = 3.2   # the value-label size (label_size * 0.8 before label_size became 3.5, 2026-12-09)
     )
   )
 }
@@ -663,6 +666,28 @@ cwr_carry_place <- function(guess, place, measure, bold = NULL, kind = "line") {
 #   they only shape the first guess (the fitted placement reads the drawn
 #   scale) and, with `avoid_gridlines`, the gridlines.
 #
+# The stricter test, `unambiguous = TRUE` (the default since 2026-12-09, Greg;
+#   first built for rental-market). A name must need no working out: it
+#   belongs to the line it nearly touches, with every other line clearly
+#   farther away. So, on the page in mm and in every direction:
+#   - the label sits as close to its own line as `gap` allows: on a
+#     sloping line it drops until the line passes just clear of its nearest
+#     corner, rather than clearing the line's highest point under it
+#     ("all Canada has to do is drop a bit ... so it's close to the red
+#     line"); its own line keeps that clearance from every side;
+#   - every other line, and every point drawn on one, is at least 3 mm
+#     from the label and at least 2.5 times as far as its own line;
+#   - all along the label (and 1 mm either side), its own line is the
+#     nearest line straight up or down, by 2 mm or more;
+#   - its own line is unbroken under it (a missing year leaves no line).
+#   Where no spot passes, the one whose own line is nearest compared with
+#   the others wins; then the one floating least off its line. The phone
+#   is placed first and the desktop keeps its spot only if it passes there
+#   too; otherwise the desktop finds its own. The render warns when no spot
+#   passes (posts hide warnings, so render a chart on its own to see
+#   them). On by default (Greg: "make it the default for all charts");
+#   `unambiguous = FALSE` gives the older, looser placement.
+#
 # Which lines get a name:
 #   `named` lists the groups to label; NULL (the default) labels them all. A
 #   group left out is still drawn and still kept clear of - only its own name
@@ -710,16 +735,39 @@ cwr_carry_place <- function(guess, place, measure, bold = NULL, kind = "line") {
 #     at = c(Region = 2002), side = c(Region = "below"),
 #     limits = c(45, NA), bold = cwr_region
 #   )
+# How far, in mm on the page, a line's name keeps from an axis line: the
+# x-axis line at the panel's foot and any reference line across the panel
+# (Greg, 2026-12-11). Set here and nowhere else. A spot that breaks it, or
+# touches any line or label, is never chosen; a name with no other spot is
+# left out, with a warning (see place() below).
+cwr_axis_clear_mm <- 3
+
 cwr_line_labels <- function(data, x, y, group, at = NULL, side = "above",
                             bold = NULL, named = NULL, hjust = NULL, fixed = NULL, phone_at = NULL,
                             phone_side = NULL, gap = 0.8, linewidth = 0.8,
                             limits = NULL, breaks = NULL,
-                            avoid_gridlines = FALSE, right_margin = 0.12) {
-  lines <- data |>
+                            avoid_gridlines = FALSE, right_margin = 0.12,
+                            unambiguous = TRUE) {
+  all_rows <- data |>
     select(x = {{ x }}, y = {{ y }}, group = {{ group }}) |>
-    mutate(x = as.numeric(x), group = as.character(group)) |>
-    filter(!is.na(y))
+    mutate(x = as.numeric(x), group = as.character(group))
+  lines <- all_rows |> filter(!is.na(y))
   groups <- unique(lines$group)
+
+  # Where each line is broken (`unambiguous` only): a run of missing values
+  # leaves no line from the figure before it to the figure after it, so a
+  # name over that stretch would sit beside nothing.
+  gaps_of <- map(set_names(groups), \(g) {
+    all_rows |>
+      filter(group == g) |>
+      arrange(x) |>
+      mutate(
+        from = cummax(if_else(is.na(y), -Inf, x)),
+        to = rev(cummin(rev(if_else(is.na(y), Inf, x))))
+      ) |>
+      filter(is.na(y), is.finite(from), is.finite(to)) |>
+      distinct(from, to)
+  })
 
   # One side for every label, or one per group; "above" where not given
   if (is.null(names(side))) side <- set_names(rep(side, length(groups)), groups)
@@ -764,11 +812,43 @@ cwr_line_labels <- function(data, x, y, group, at = NULL, side = "above",
     clear <- (linewidth * .pt / 96 * 25.4 / 2 + gap) * y_per_mm
     crowd <- 3 * y_per_mm
     pad <- 1 * x_per_mm
+    # The axis lines a name keeps cwr_axis_clear_mm from (Greg, 2026-12-11:
+    # "nor should it ever sit near an axis line"): the x-axis line along the
+    # panel's foot, and any reference line drawn across the panel (a black
+    # zero or index line, an average), measured by cwr_figure()
+    axis_ys <- c(panel$y_range[1], keep(panel$hlines %||% numeric(0), \(h) between(h, panel$y_range[1], panel$y_range[2])))
+    axis_xs <- keep(panel$vlines %||% numeric(0), \(v) between(v, panel$x_range[1], panel$x_range[2]))
+    axis_gap_y <- cwr_axis_clear_mm * y_per_mm
+    axis_gap_x <- cwr_axis_clear_mm * x_per_mm
     x_stop <- panel$x_range[2] - right_margin * diff(panel$x_range)
     grid_y <- if (avoid_gridlines) panel$breaks else numeric(0)
 
-    placed <- tibble(left = numeric(0), right = numeric(0),
-                     bottom = numeric(0), top = numeric(0))
+    # Labels already placed, starting with anything else drawn in the panel
+    # that a name must not cover: the lineyleft chart's axis numbers
+    # (cwr_left_number_boxes(), left_axis.R, measured by cwr_figure())
+    placed <- panel$obstacles %||%
+      tibble(left = numeric(0), right = numeric(0), bottom = numeric(0), top = numeric(0))
+
+    # Every line as points no more than 0.25 mm apart on the page, measured in
+    # mm, for the distance test in score() (`unambiguous`). A steep stretch
+    # gets as many points as a flat one, so a line falling past the end of a
+    # label counts as fully as one running under it. No points in a gap.
+    dense_of <- map(set_names(groups), \(g) {
+      l <- line_of[[g]]
+      xm <- l$x / x_per_mm
+      ym <- l$y / y_per_mm
+      if (length(xm) < 2) return(tibble(x = xm, y = ym))
+      steps <- pmax(1, ceiling(sqrt(diff(xm)^2 + diff(ym)^2) / 0.25))
+      pts <- map(seq_along(steps), \(i) {
+        t <- seq(0, 1, length.out = steps[i] + 1)
+        tibble(x = xm[i] + t * (xm[i + 1] - xm[i]), y = ym[i] + t * (ym[i + 1] - ym[i]))
+      }) |> list_rbind()
+      gaps <- gaps_of[[g]]
+      if (nrow(gaps)) {
+        pts <- pts |> filter(!map_lgl(x * x_per_mm, \(v) any(gaps$from < v & gaps$to > v)))
+      }
+      pts
+    })
 
     score <- function(g, x_c, where, preferred_side) {
       # The stretch the label covers: its width, split around x_c by its
@@ -789,6 +869,24 @@ cwr_line_labels <- function(data, x, y, group, at = NULL, side = "above",
         markers$radius * y_per_mm + 1e-9
       own_markers <- markers[on_line, ]
       other_markers <- markers[!on_line, ]
+      # With `unambiguous`, the label sits as close to its own line as `clear`
+      # allows, measured on the page in every direction (Greg, 2026-12-09:
+      # "all Canada has to do is drop a bit ... so it's close to the red
+      # line"). Above a rising line it drops until the line passes `clear`
+      # from its nearest corner, where the vertical rule below would hold it
+      # over the line's highest point under it plus the pad, floating its
+      # other end well clear. hug() gives the lowest bottom (sign 1) or highest
+      # top (sign -1) of ink between `from` and `to` that keeps every point
+      # of the own line at least `clear` away.
+      hug <- function(from, to, sign) {
+        p <- dense_of[[g]]
+        c_mm <- clear / y_per_mm
+        dx <- pmax(from / x_per_mm - p$x, 0, p$x - to / x_per_mm)
+        near <- dx < c_mm
+        if (!any(near)) return(NA_real_)
+        reach <- sqrt(c_mm^2 - dx[near]^2)
+        (if (sign > 0) max(p$y[near] + reach) else min(p$y[near] - reach)) * y_per_mm
+      }
       if (where == "above") {
         edge <- max(own)
         # The baseline clears the line everywhere; a descender ("g", "y") has
@@ -804,6 +902,11 @@ cwr_line_labels <- function(data, x, y, group, at = NULL, side = "above",
           to <- window[1] + pad + max(letters_at) / n_letters * label_w + pad / 2
           baseline <- max(baseline, max(heights_in(line_of[[g]], c(from, to))) + clear + drop)
         }
+        if (unambiguous) {
+          hugged <- hug(window[1] + pad, window[2] - pad, 1)
+          if (has_drop[[g]]) hugged <- max(hugged, hug(from, to, 1) + drop)
+          baseline <- coalesce(hugged, baseline)
+        }
         # Above the line's points: the lowest ink (a descender's, if any)
         # clears the top of each
         if (nrow(own_markers)) {
@@ -815,6 +918,7 @@ cwr_line_labels <- function(data, x, y, group, at = NULL, side = "above",
       } else {
         edge <- min(own)
         top <- edge - clear
+        if (unambiguous) top <- coalesce(hug(window[1] + pad, window[2] - pad, -1), top)
         # Below the line's points: the top of the ink clears the bottom of each
         if (nrow(own_markers)) {
           top <- min(top, min(own_markers$y - (own_markers$radius + gap) * y_per_mm))
@@ -837,6 +941,75 @@ cwr_line_labels <- function(data, x, y, group, at = NULL, side = "above",
       along <- approx(line_of[[g]]$x, line_of[[g]]$y, xout = seq(window[1], window[2], length.out = 11),
                       rule = 2)$y
       float_mm <- mean(abs(edge - along)) / y_per_mm
+      # The stricter test (`unambiguous`, Greg, 2026-12-09: "some of those
+      # label placements are ambiguous ... or too far from associated
+      # lines"). The own line must be the nearest to the label all along it,
+      # by a clear margin (below); it must be unbroken under the label; and it
+      # must run close under all of it: on average no more than 1.5 mm from
+      # the label's edge, so a name lifted over one peak does not float off
+      # the rest of its line. `ambiguous` is the share of the stretch where
+      # the nearest-line test fails (0 passes), so where no spot passes the
+      # least ambiguous wins. A spot over a gap is ruled out first of all.
+      on_gap <- FALSE
+      contested <- FALSE
+      ratio <- 0
+      ambiguous <- 0
+      floats <- FALSE
+      clearance <- 0
+      if (unambiguous) {
+        # A reader gives a name to the line nearest it. So at each point under
+        # the label (and 1 mm either side) its own line must be nearer the
+        # label's ink than any other line, by `margin` mm or more.
+        wide <- window + c(-1, 1) * x_per_mm
+        xs_w <- seq(wide[1], wide[2], length.out = 21)
+        own_w <- approx(line_of[[g]]$x, line_of[[g]]$y, xout = xs_w, rule = 2)$y
+        dist_to_ink <- \(h) pmax(ink[1] - h, h - ink[2], 0)
+        margin <- 2 * y_per_mm
+        own_d <- dist_to_ink(own_w)
+        broken <- map(line_of[names(line_of) != g], \(l) {
+          h <- approx(l$x, l$y, xout = xs_w, rule = 1)$y   # NA where the line is not drawn
+          !is.na(h) & dist_to_ink(h) < own_d + margin
+        })
+        ambiguous <- if (length(broken)) round(mean(reduce(broken, `|`)) * 20) / 20 else 0
+        gaps <- gaps_of[[g]]
+        on_gap <- any(gaps$from < window[2] & gaps$to > window[1])
+        # Among the spots that pass, the one farthest from the other lines
+        clearance <- if (is.finite(nearest)) round(nearest / y_per_mm * 2) / 2 else 99
+        # The test above looks only straight up and down from the label, so a
+        # line falling steeply just past its end escaped it, and a name could
+        # float well clear of a sloping line at one end while hugging it at
+        # the other ("Canada" on rental-market's starts mock-up, Greg
+        # 2026-12-09: "it could be red or blue ... such deduction shouldn't
+        # be needed"). So, on the page in mm and in every direction: `d_own`
+        # is the shortest distance from the label to its own line (about
+        # `clear`, as hug() set it), `d_other` the shortest to any other line
+        # or point. A reader joins a name to the line it nearly touches, so a
+        # spot is `contested` unless every other line is at least 3 mm away
+        # and at least 2.5 times as far as its own. Among contested spots,
+        # the highest ratio of the two wins.
+        box <- c((window[1] + pad) / x_per_mm, (window[2] - pad) / x_per_mm,
+                 ink[1] / y_per_mm, ink[2] / y_per_mm)
+        to_box <- \(px, py) sqrt(pmax(box[1] - px, 0, px - box[2])^2 + pmax(box[3] - py, 0, py - box[4])^2)
+        d_other <- min(
+          Inf,
+          map_dbl(dense_of[names(dense_of) != g], \(p) if (nrow(p)) min(to_box(p$x, p$y)) else Inf),
+          to_box(other_markers$x / x_per_mm, other_markers$y / y_per_mm) - other_markers$radius
+        )
+        # Its own line keeps `clear` from every side of the label, so it never
+        # runs up against a name's first or last letter (the 3+ BR vacancy
+        # tab's "All units", phone)
+        d_own <- min(Inf, to_box(dense_of[[g]]$x, dense_of[[g]]$y))
+        contested <- d_other < max(3, 2.5 * d_own) || d_own < clear / y_per_mm - 0.05
+        ratio <- round(min(d_other / max(d_own, 0.1), 10) * 2) / 2
+        # How far the label floats off its own line on average, measured from
+        # its face now that hug() may have lowered it; a tie-breaker only, as
+        # a name hugging a sloping line at one corner reads as that line's
+        face <- if (where == "above") ink[1] else ink[2]
+        under <- approx(line_of[[g]]$x, line_of[[g]]$y,
+                        xout = seq(window[1] + pad, window[2] - pad, length.out = 11), rule = 2)$y
+        float_mm <- mean(abs(face - under)) / y_per_mm
+        floats <- float_mm > 1.5
+      }
       tibble(
         x = x_c,
         side = where,
@@ -846,9 +1019,17 @@ cwr_line_labels <- function(data, x, y, group, at = NULL, side = "above",
         hits_line = nearest < clear,
         outside = ink[1] < panel$y_range[1] || ink[2] > panel$y_range[2] ||
           window[1] < panel$x_range[1] || window[2] > panel$x_range[2],
+        near_axis = any(axis_ys > ink[1] - axis_gap_y & axis_ys < ink[2] + axis_gap_y) ||
+          any(axis_xs > window[1] - axis_gap_x & axis_xs < window[2] + axis_gap_x),
         crowded = nearest < crowd,
         hits_grid = any(grid_y > ink[1] & grid_y < ink[2]),
         float = round(float_mm * 2) / 2,
+        on_gap = on_gap,
+        ambiguous = ambiguous,
+        floats = floats,
+        clearance = clearance,
+        contested = contested,
+        ratio = ratio,
         preferred = where == preferred_side,
         left = window[1], right = window[2], bottom = ink[1], top = ink[2]
       )
@@ -867,11 +1048,36 @@ cwr_line_labels <- function(data, x, y, group, at = NULL, side = "above",
     side_here <- side
     if (isTRUE(panel$phone) && !is.null(phone_side)) side_here[names(phone_side)] <- phone_side
     result <- list()
+    # A spot is ruled out, never merely ranked low, where the name would touch
+    # any line or another label, run off the panel, or sit within
+    # cwr_axis_clear_mm of an axis line (Greg, 2026-12-11: "No label should
+    # ever overlap ANY line, nor should it ever sit near an axis line"). A
+    # name with no spot left is not drawn, and the render says so: such lines
+    # want a colour key or the legend row (rule 3a). Only the first guess
+    # (`guess`, made before the chart is measured) still takes the least bad
+    # spot, so the caller's table keeps every name for cwr_figure() to place.
+    illegal <- \(o) o$hits_label | o$hits_line | o$outside | o$near_axis
+    warn_here <- isTRUE(panel$warn) || !isTRUE(panel$phone)
+    version <- if (isTRUE(panel$phone)) "phone" else "desktop"
     for (g in order) {
+      kept <- NULL
       if (!is.null(keep) && !g %in% c(names(phone_at), names(phone_side))) {
+        # A name the phone version had to leave out is left out here too, so
+        # the two versions name the same lines
+        if (!g %in% keep$label) next
         # The same spot and side as the earlier placement, at this drawing's height
         k <- keep |> filter(label == g)
-        options <- score(g, k$x, k$side, k$side)
+        kept <- score(g, k$x, k$side, k$side)
+        # With `unambiguous`, the phone's spot is kept only where it is clear
+        # on this version too; otherwise this version finds its own spot, so a
+        # name the phone had no clear room for is not left unclear on the
+        # desktop as well (Greg, 2026-12-09: "unambiguous on phone and desktop")
+        if (illegal(kept) || (unambiguous && (kept$on_gap || kept$ambiguous > 0 || kept$contested))) {
+          kept <- NULL
+        }
+      }
+      if (!is.null(kept)) {
+        options <- kept
       } else {
         if (g %in% names(at_here)) {
           xs <- at_here[[g]]
@@ -888,16 +1094,37 @@ cwr_line_labels <- function(data, x, y, group, at = NULL, side = "above",
         sides <- if (g %in% fixed && !free_on_phone) side_here[[g]] else c("above", "below")
         options <- map(xs, \(x_c) list_rbind(map(sides, \(w) score(g, x_c, w, side_here[[g]])))) |>
           list_rbind() |>
-          arrange(hits_label, hits_line, outside, crowded, hits_grid, float, desc(preferred), x)
+          # on_gap, ambiguous, contested, floats, ratio and clearance are FALSE, 0,
+          # FALSE, FALSE, 0 and 0 everywhere with `unambiguous = FALSE`,
+          # which gives the older ranking
+          mutate(fails = ambiguous > 0 | contested) |>
+          # A spot that passes every test first; then, passing or not, the one
+          # whose own line is nearest compared with the others (`ratio`), so
+          # where no spot passes, closeness to its own line decides
+          arrange(hits_label, on_gap, hits_line, outside, near_axis, fails, desc(ratio), ambiguous, floats, crowded, hits_grid, float,
+                  desc(clearance), desc(preferred), x)
+        # The hard rules: only legal spots are ever chosen (the first guess aside)
+        legal <- options |> filter(!illegal(options))
+        if (nrow(legal) == 0 && !isTRUE(panel$guess)) {
+          # Printed to the render log, like the other house checks: posts set
+          # `warning: false`, which would hide a warning()
+          if (warn_here) {
+            cat("WARNING - cwr_line_labels(): \"", g, "\" is left out of the ", version, " version: every spot ",
+                "for it touches a line or another label, or sits near an axis line. ",
+                "Name these lines with a colour key (text_key()) or the legend row instead (cwr-charts rule 3a).\n",
+                sep = "", file = stderr())
+          }
+          next
+        }
+        if (nrow(legal) > 0) options <- legal
       }
       pick <- slice(options, 1)
-      # No clear spot anywhere: say so once, while the phone version is placed.
-      # Lines that weave that closely want the house legend row instead, or
-      # cwr_label_repel() if the names must stay on the lines.
-      if (isTRUE(panel$warn) && (pick$hits_label || pick$hits_line)) {
-        warning("cwr_line_labels(): no spot for \"", g, "\" is clear of the other ",
-                if (pick$hits_label) "labels" else "lines",
-                ". Use the legend row for lines this close (cwr-charts rule 3a).",
+      # No unambiguous spot: say so once, while the phone version is placed.
+      # Lines that weave that closely want the house legend row instead.
+      if (isTRUE(panel$warn) && !illegal(pick) && (pick$on_gap || pick$ambiguous > 0 || pick$contested)) {
+        warning("cwr_line_labels(): no spot for \"", g, "\" is ",
+                if (pick$on_gap) "beside an unbroken stretch of its line" else if (pick$ambiguous > 0 || pick$contested) "clearly its own line's" else "close along its line",
+                " (unambiguous = TRUE). Pin it with `at`, or use the legend row.",
                 call. = FALSE)
       }
       placed <- bind_rows(placed, select(pick, left, right, bottom, top))
@@ -927,6 +1154,7 @@ cwr_line_labels <- function(data, x, y, group, at = NULL, side = "above",
     width_mm = 95, height_mm = 65,
     size = guess_size,
     phone = TRUE,
+    guess = TRUE,
     label_mm = set_names(0.55 * guess_size * str_length(groups) * if_else(groups %in% bold, 1.08, 1), groups),
     breaks = breaks %||% scales::breaks_extended()(y_guess)
   ))
@@ -1291,6 +1519,11 @@ cwr_year_labels <- function(breaks) {
 }
 
 # ggplot2 text sizes for geom_text/geom_label/cwr_label are in mm, not points.
-# 4 mm is roughly 11 pt, the standard label size used across the templates
-# (scaled up with base_size so direct labels stay readable on a phone).
-label_size <- 4
+# The stock size of text inside the plot area - line names, keys, a legend
+# placed in the panel (cwr_inside_legend_text(), figures.R). 3.5 mm is about
+# 10 pt, a step under the axis text (base_size * 0.8 = 12 pt): in-plot text is
+# never as big as the axis labels (Greg, 2026-12-09, a stock rule; it was
+# 4 mm, about 11.4 pt, which read as the same size). Value labels set by hand
+# at 3.2 mm stay smaller still. cwr_figure() draws in-plot text at 0.8 of this
+# on the phone.
+label_size <- 3.5

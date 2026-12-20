@@ -22,6 +22,9 @@
 #   cwr_grow_with_zoom()  a leaflet map's circle markers grown as the reader
 #                   zooms in, in proportion
 #   cwr_fit_to_outlines()  small areas made to meet the district lines exactly
+#   cwr_district_shapes()  the seven districts, named, borders only (no lakes)
+#   cwr_map_labels()  labels placed and sized well inside their shapes on
+#                   each version, by cwr_figure() (cwr_fit_map_labels())
 #
 # sf is not loaded here: a post or script that draws a map loads it itself
 # (library(sf)), and these functions call sf:: explicitly so they work either
@@ -102,8 +105,9 @@ cwr_label_point <- function(shapes, dTolerance = 10) {
 # lines are sampled and the distance from every sample to the nearest border
 # measured, counting as negative where a sample falls outside. The position
 # whose worst sample is best wins - the widest gap between borders that holds
-# the whole label. A label may still overhang a little where the shape is too
-# narrow to hold it, which reads fine; see rule 12a in the cwr-charts skill.
+# the whole label. Kept for the maps drawn with it (commuting); a new map
+# labels its shapes with cwr_map_labels() below, which keeps every word well
+# inside (Greg, 2026-12-14; rule 12a in the cwr-charts skill).
 cwr_label_spot <- function(shape, width, height, cellsize = 250) {
   shape <- sf::st_geometry(shape)
   border <- sf::st_cast(shape, "MULTILINESTRING")
@@ -156,9 +160,8 @@ cwr_label_spot <- function(shape, width, height, cellsize = 250) {
 # nearest border point on its left is as far away as the nearest on its right,
 # which on its slanting north-west edge is further east than it looks.
 #
-# **Map labels are never tilted and are not shrunk to fit.** A label that
-# overhangs its border slightly is normal and reads fine; the fixes, in order,
-# are this table, then shorter wording, then fewer lines.
+# Kept for the welcome map, which uses it. A new map never nudges a label by
+# hand: cwr_map_labels() below places and sizes them (rule 12a).
 cwr_map_nudges <- tibble::tribble(
   ~name,             ~dx,    ~dy,
   "Waterloo",        2000,   1200,
@@ -458,16 +461,35 @@ cwr_refit_on_resize <- function(map, bounds, padding = 10) {
       var moved = false, fitting = false;
       map.on('dragstart', function() { moved = true; });
       map.on('zoomstart', function() { if (!fitting) { moved = true; } });
+      // A map in a tab that is not open yet has no size. Fitting the area
+      // into no room (less, after the padding) gives an impossible zoom that
+      // breaks the map for good, so until it has room it is given a plain
+      // view on the area's centre instead (water-usage-aggregates, Figure 2b,
+      // 2026-12-14)
+      function tooSmall() {
+        var size = map.getSize();
+        return size.x <= 2 * data.padding || size.y <= 2 * data.padding;
+      }
       function refit() {
         if (moved) { return; }
         fitting = true;
-        map.fitBounds(area, {animate: false, padding: [data.padding, data.padding]});
+        if (tooSmall()) {
+          map.setView(area.getCenter(), 10, {animate: false, reset: true});
+        } else {
+          map.fitBounds(area, {animate: false, padding: [data.padding, data.padding]});
+        }
         fitting = false;
         // Tells cwr_grow_with_zoom(), if the map uses it, that this is the
         // new starting zoom
         map.fire('cwrfit');
       }
       map.on('resize', refit);
+      // Leaflet checks its size when the window changes size, not when its
+      // own box does - which is what happens when its tab is opened - so the
+      // box is watched too, and the map told to check its size when it changes
+      if (window.ResizeObserver) {
+        new ResizeObserver(function() { map.invalidateSize({pan: false}); }).observe(el);
+      }
       refit();
     }",
     data = list(w = bounds[1], s = bounds[2], e = bounds[3], n = bounds[4], padding = padding)
@@ -644,4 +666,335 @@ cwr_fit_to_outlines <- function(areas, outlines, tolerance = 50) {
     dplyr::inner_join(shapes, by = ".fit_id") |>
     sf::st_as_sf() |>
     dplyr::select(-".fit_id")
+}
+
+# ---- Labels that sit well inside their shapes (cwr-charts rule 12a) ------------
+# A map's labels - a district's name over a line or two of figures - placed by
+# the house rule (Greg, 2026-12-14: "Words sufficient distance from borders and
+# features, all text fits comfortable inside borders, line spacing
+# consistent"):
+#   - every line of every label lies wholly inside its own shape, clear of
+#     every border and of anything else drawn with geom_sf() - an enclave, a
+#     lake, a road, a point - by at least cwr_map_label_clearance times the
+#     text size, measured from the letters' own ink on each version as drawn;
+#   - the lines are a fixed distance apart, baseline to baseline
+#     (cwr_map_line_pitch times the text size), whatever letters they hold;
+#   - each label goes where it has the most room: the spot whose nearest border
+#     or feature is furthest from its words;
+#   - all the labels of a map are one size on each version: the largest of
+#     cwr_map_text_scales at which every one of them fits. That is how the
+#     welcome and commuting maps were sized by hand (0.55 and 0.72 of the
+#     desktop size on the phone, where the three cities are narrow), which
+#     Greg pointed to as the house map (2026-12-14). One label is never made
+#     smaller than the others;
+#   - the phone is placed first, since its words are largest against the map,
+#     and the desktop keeps the phone's spot when it passes there too, so a
+#     label is in the same place on both;
+#   - a label that does not fit even at the smallest size still draws, at its
+#     roomiest spot, and the render prints a WARNING naming it. That is a bug
+#     to fix before handing over: the fixes, in order, are a bigger map (a
+#     tighter frame, a taller phone version when the map is taller than wide),
+#     shorter wording, then fewer lines.
+# The words are never tilted and never nudged by hand. cwr_figure() and
+# cwr_interactive() do the placing (cwr_fit_map_labels() below), so a chart
+# only calls cwr_map_labels() and adds what it returns.
+
+# Clear space between a label's letters and any border or feature, as a share
+# of the text size (0.5: half the size, 1.75 mm at the desktop's 3.5 mm),
+# every version. Change it here and nowhere else.
+cwr_map_label_clearance <- 0.5
+# The sizes tried for a map's labels, as shares of the size the chart gives,
+# largest first: the desktop's, and the phone's from the house 0.8 down to the
+# welcome map's 0.55. Below that the words are too small to read on a phone.
+cwr_map_text_scales <- list(
+  desktop = c(1, 0.9, 0.8),
+  phone = c(0.8, 0.72, 0.64, 0.6, 0.55)
+)
+
+# The Region's seven districts, named, ready to map: one census's outlines
+# (`boundaries`, a census_boundaries_csd table from the census-profile
+# dataset, or any table with geo_uid and year), in cwr_map_crs, each a single
+# outline with its lakes filled in. A simple border map shows borders and
+# nothing else - no lakes, rivers or other features (Greg, 2026-12-14) - and
+# the 2021 boundary files cut the larger reservoirs out of the land as holes
+# (Laurel Creek in Waterloo, one in Woolwich), which draw as stray rings and
+# leave no room for a label. The welcome and commuting maps never had them.
+cwr_district_names <- tibble::tribble(
+  ~geo_uid,  ~name,
+  "3530004", "North Dumfries",
+  "3530010", "Cambridge",
+  "3530013", "Kitchener",
+  "3530016", "Waterloo",
+  "3530020", "Wilmot",
+  "3530027", "Wellesley",
+  "3530035", "Woolwich"
+)
+cwr_district_shapes <- function(boundaries, census_year = 2021) {
+  # Each polygon's outer ring only: the holes inside it are lakes
+  outer_ring <- function(geometry) {
+    polygons <- if (inherits(geometry, "MULTIPOLYGON")) unclass(geometry) else list(unclass(geometry))
+    sf::st_multipolygon(purrr::map(polygons, \(polygon) polygon[1]))
+  }
+  shapes <- boundaries |>
+    dplyr::filter(year == census_year) |>
+    sf::st_transform(cwr_map_crs) |>
+    dplyr::inner_join(cwr_district_names, dplyr::join_by(geo_uid))
+  sf::st_geometry(shapes) <- sf::st_sfc(purrr::map(sf::st_geometry(shapes), outer_ring), crs = cwr_map_crs)
+  shapes |> dplyr::select(geo_uid, name)
+}
+
+# Baseline to baseline, as a multiple of the text size (ggplot2 sizes are mm)
+cwr_map_line_pitch <- 1.3
+
+# The layers for a map's labels: one text layer per line position, so each
+# line can have its own colour (a name in blue over figures in silver).
+#   shapes   an sf table of the shapes the labels go in, one row per label
+#   labels   one per shape, its lines separated by "\n"; "" or NA for none
+#   colours  one per line, top first; the last is used for any further lines
+#   shape_colours  instead, one per shape, for every line of its label: the
+#            white or black a shaded map's fill needs (cwr_text_on_fill());
+#            add scale_colour_identity() to the plot with it
+#   size     the text size, the same for every line so the spacing is even
+#   halo     TRUE on an unfilled map (cwr_label()); FALSE on a shaded one,
+#            where the fill is the words' background (geom_text(), rule 3e)
+# Add the result to the plot with `+`, like a layer. The map must be drawn in
+# cwr_map_crs. The x and y it starts with are only a first guess (each shape's
+# point on surface): the real places are worked out as each version is drawn.
+cwr_map_labels <- function(shapes, labels, colours = "grey30", shape_colours = NULL,
+                           size = label_size, halo = TRUE) {
+  shapes <- sf::st_transform(shapes, cwr_map_crs)
+  geometry <- sf::st_geometry(shapes)
+  guess <- sf::st_coordinates(suppressWarnings(sf::st_point_on_surface(geometry)))
+  rows <- purrr::imap(labels, \(label, i) {
+    if (is.na(label) || label == "") return(NULL)
+    lines <- stringr::str_split_1(label, "\n")
+    tibble::tibble(
+      cwr_map_id = i,
+      line = seq_along(lines),
+      text = lines,
+      x = guess[i, 1],
+      y = guess[i, 2],
+      # Each row carries its whole label and its shape, so a layer drawing
+      # only some of the lines can still place them with the others
+      cwr_map_place = list(list(shape = geometry[i], lines = lines, size = size)),
+      colour = if (is.null(shape_colours)) NA_character_ else shape_colours[i]
+    )
+  }) |>
+    purrr::list_rbind()
+  colour_of_line <- \(k) colours[pmin(k, length(colours))]
+  text_layer <- if (halo) cwr_label else ggplot2::geom_text
+  purrr::map(sort(unique(rows$line)), \(k) {
+    # The baseline on y (vjust = 0), so lines are spaced baseline to baseline
+    if (is.null(shape_colours)) {
+      text_layer(data = dplyr::filter(rows, line == k), ggplot2::aes(x, y, label = text),
+                 colour = colour_of_line(k), size = size, hjust = 0.5, vjust = 0, inherit.aes = FALSE)
+    } else {
+      text_layer(data = dplyr::filter(rows, line == k), ggplot2::aes(x, y, label = text, colour = colour),
+                 size = size, hjust = 0.5, vjust = 0, inherit.aes = FALSE)
+    }
+  })
+}
+
+# TRUE for a plot with labels from cwr_map_labels()
+cwr_has_map_labels <- function(plot) {
+  purrr::some(plot$layers, \(layer) is.data.frame(layer$data) && "cwr_map_place" %in% names(layer$data))
+}
+
+# The size of each line of text as drawn, in mm: its width and how far its ink
+# reaches above (ascent) and below (descent) the baseline. Measured with grid
+# in a throwaway ragg device, as cwr_text_mm() (chart_helpers.R) measures
+# widths, in the font cwr_label() draws (theme_cwr.R sets it).
+cwr_text_box_mm <- function(text, size) {
+  family <- shadowtext::GeomShadowText$default_aes$family %||% ""
+  previous_device <- grDevices::dev.cur()
+  file <- tempfile(fileext = ".png")
+  ragg::agg_png(file, width = 1, height = 1, units = "in", res = 72)
+  on.exit({
+    grDevices::dev.off()
+    if (previous_device > 1) grDevices::dev.set(previous_device)
+    unlink(file)
+  })
+  purrr::map(text, \(line) {
+    grob <- grid::textGrob(line, gp = grid::gpar(fontfamily = family, fontsize = size * ggplot2::.pt))
+    tibble::tibble(
+      width = grid::convertWidth(grid::grobWidth(grob), "mm", valueOnly = TRUE),
+      ascent = grid::convertHeight(grid::grobAscent(grob), "mm", valueOnly = TRUE),
+      descent = grid::convertHeight(grid::grobDescent(grob), "mm", valueOnly = TRUE)
+    )
+  }) |>
+    purrr::list_rbind()
+}
+
+# How many metres of the map one mm of page holds on one drawing: the panel is
+# drawn at the version's real size, as cwr_measure_panel() (figures.R) does,
+# and its width compared with the stretch of map it shows (coord_sf() keeps
+# the two directions in step, so one number serves both).
+cwr_map_metres_per_mm <- function(plot, width, height, dpi) {
+  built <- ggplot2::ggplot_build(plot)
+  x_range <- built$layout$panel_params[[1]]$x_range
+  previous_device <- grDevices::dev.cur()
+  file <- tempfile(fileext = ".png")
+  ragg::agg_png(file, width = width, height = height, units = "in", res = dpi)
+  on.exit({
+    grDevices::dev.off()
+    if (previous_device > 1) grDevices::dev.set(previous_device)
+    unlink(file)
+  })
+  table <- ggplot2::ggplotGrob(plot)
+  grid::grid.newpage()
+  grid::grid.draw(table)
+  cell <- table$layout |> dplyr::filter(stringr::str_starts(name, "panel")) |> dplyr::slice(1)
+  grid::downViewport("layout")
+  grid::pushViewport(grid::viewport(layout.pos.row = cell$t, layout.pos.col = cell$l))
+  width_mm <- grid::convertWidth(grid::unit(1, "npc"), "mm", valueOnly = TRUE)
+  grid::upViewport(0)
+  diff(x_range) / width_mm
+}
+
+# Everything a label must keep clear of: every shape's border and every line
+# and point drawn with geom_sf(), in metres (cwr_map_crs).
+cwr_map_obstacles <- function(plot) {
+  pieces <- purrr::map(plot$layers, \(layer) {
+    if (!inherits(layer$geom, "GeomSf")) return(NULL)
+    data <- if (inherits(layer$data, "sf")) layer$data else if (inherits(plot$data, "sf")) plot$data else NULL
+    if (is.null(data)) return(NULL)
+    geometry <- sf::st_geometry(sf::st_transform(data, cwr_map_crs))
+    polygons <- sf::st_is(geometry, c("POLYGON", "MULTIPOLYGON"))
+    c(
+      sf::st_cast(sf::st_boundary(geometry[polygons]), "MULTILINESTRING"),
+      geometry[!polygons]
+    )
+  }) |>
+    purrr::compact()
+  if (length(pieces) == 0) return(NULL)
+  sf::st_union(do.call(c, pieces))
+}
+
+# One label's best spot on one drawing, `metres_per_mm` and `size` (the text
+# size drawn there) from that drawing. Returns the label's centre, its
+# clearance in mm (from its letters to the nearest border or feature;
+# negative if a letter is outside its shape) and each line's baseline offset
+# in metres from the centre. `try`, a spot from another version, is measured
+# instead of searched for.
+cwr_map_label_spot <- function(place, obstacles, metres_per_mm, size, try = NULL) {
+  boxes <- cwr_text_box_mm(place$lines, size)
+  n <- nrow(boxes)
+  baseline <- -(seq_len(n) - 1) * cwr_map_line_pitch * size
+  top <- baseline[1] + boxes$ascent[1]
+  bottom <- baseline[n] - boxes$descent[n]
+  # Each line's baseline from the label's centre, in metres
+  baseline_m <- (baseline - (top + bottom) / 2) * metres_per_mm
+  line_box <- \(k, cx, cy) {
+    x0 <- cx - boxes$width[k] / 2 * metres_per_mm
+    x1 <- cx + boxes$width[k] / 2 * metres_per_mm
+    y0 <- cy + baseline_m[k] - boxes$descent[k] * metres_per_mm
+    y1 <- cy + baseline_m[k] + boxes$ascent[k] * metres_per_mm
+    sf::st_polygon(list(rbind(c(x0, y0), c(x1, y0), c(x1, y1), c(x0, y1), c(x0, y0))))
+  }
+  measure <- function(xy) {
+    words <- sf::st_sfc(
+      purrr::map(seq_len(nrow(xy)), \(i) sf::st_multipolygon(purrr::map(seq_len(n), \(k) list(line_box(k, xy[i, 1], xy[i, 2])[[1]])))),
+      crs = cwr_map_crs
+    )
+    distance <- as.numeric(sf::st_distance(words, obstacles))
+    inside <- sf::st_within(words, place$shape, sparse = FALSE)[, 1]
+    dplyr::if_else(inside, distance, -distance) / metres_per_mm
+  }
+  if (!is.null(try)) {
+    return(list(x = try$x, y = try$y, clearance = measure(cbind(try$x, try$y)), baseline_m = baseline_m))
+  }
+
+  # Candidate centres every half mm of page across the shape. A centre nearer
+  # a border than half the label's height plus the clearance cannot hold it,
+  # so only the others are measured in full - or, if none is that far in, the
+  # roomiest few hundred, to find the least bad spot.
+  candidates <- sf::st_make_grid(place$shape, cellsize = 0.5 * metres_per_mm, what = "centers")
+  candidates <- candidates[lengths(sf::st_intersects(candidates, place$shape)) > 0]
+  centre_room <- as.numeric(sf::st_distance(candidates, obstacles)) / metres_per_mm
+  keep <- which(centre_room >= (top - bottom) / 2 + cwr_map_label_clearance * size)
+  if (length(keep) == 0) keep <- order(centre_room, decreasing = TRUE)[seq_len(min(300, length(candidates)))]
+  xy <- sf::st_coordinates(candidates[keep])
+  clearance <- measure(xy)
+  # Where every spot touches a border, the one whose centre is furthest in
+  best <- if (max(clearance) > 0) which.max(clearance) else which.max(centre_room[keep])
+  list(x = xy[best, 1], y = xy[best, 2], clearance = clearance[best], baseline_m = baseline_m)
+}
+
+# Places every cwr_map_labels() layer of a map on each version, as
+# cwr_fit_line_labels() (figures.R) places line names: returns desktop(),
+# phone() and restore(), which set the layers' data and text size for the
+# drawing about to be saved and put them back. Called by cwr_figure() and
+# cwr_interactive(); the text size it sets replaces the phone_text_scale
+# shrinking those apply to other text.
+cwr_fit_map_labels <- function(desktop_plot, phone_plot, width, height,
+                               phone_width, phone_height, dpi = 288, id = "") {
+  layers <- purrr::keep(desktop_plot$layers, \(layer) is.data.frame(layer$data) && "cwr_map_place" %in% names(layer$data))
+  nothing <- \() invisible(NULL)
+  if (length(layers) == 0) return(list(desktop = nothing, phone = nothing, restore = nothing))
+  originals <- purrr::map(layers, \(layer) layer$data)
+  original_sizes <- purrr::map(layers, \(layer) layer$aes_params$size)
+  set_layers <- function(datas, sizes) {
+    purrr::walk2(layers, datas, \(layer, d) layer$data <- d)
+    purrr::walk2(layers, sizes, \(layer, s) layer$aes_params$size <- s)
+  }
+
+  obstacles <- cwr_map_obstacles(desktop_plot)
+  metres_per_mm <- list(
+    desktop = cwr_map_metres_per_mm(desktop_plot, width, height, dpi),
+    phone = cwr_map_metres_per_mm(phone_plot, phone_width, phone_height, dpi)
+  )
+
+  # One entry per label, from whichever layer's rows carry it
+  labels <- purrr::map(originals, \(d) dplyr::distinct(d, cwr_map_id, .keep_all = TRUE)) |>
+    purrr::list_rbind() |>
+    dplyr::distinct(cwr_map_id, .keep_all = TRUE)
+  places <- labels$cwr_map_place
+  fits <- \(spot, size) spot$clearance >= cwr_map_label_clearance * size
+
+  # Every label at one size: the largest in the ladder at which all fit, or
+  # the smallest, with a warning for each that does not. `keep`, the phone's
+  # spots, is tried first on the desktop so labels stay where they were.
+  place_all <- function(version, keep = NULL) {
+    for (scale in cwr_map_text_scales[[version]]) {
+      spots <- purrr::imap(places, \(place, i) {
+        size <- place$size * scale
+        if (!is.null(keep)) {
+          tried <- cwr_map_label_spot(place, obstacles, metres_per_mm[[version]], size, try = keep$spots[[i]])
+          if (fits(tried, size)) return(tried)
+        }
+        cwr_map_label_spot(place, obstacles, metres_per_mm[[version]], size)
+      })
+      sizes <- purrr::map_dbl(places, "size") * scale
+      ok <- purrr::map2_lgl(spots, sizes, fits)
+      if (all(ok)) break
+    }
+    purrr::walk(which(!ok), \(i) message(stringr::str_glue(
+      "WARNING - {id}: the label \"{stringr::str_flatten(places[[i]]$lines, ' / ')}\" does not fit ",
+      "inside its shape clear of every border and feature on the {version} version, even at ",
+      "{scale} of its size ({round(spots[[i]]$clearance, 1)} mm clear, ",
+      "{round(cwr_map_label_clearance * sizes[i], 1)} needed). Fixes, in order: a bigger map, ",
+      "shorter wording, fewer lines (cwr-charts rule 12a)."
+    )))
+    list(spots = spots, scale = scale)
+  }
+  phone <- place_all("phone")
+  desktop <- place_all("desktop", keep = phone)
+
+  placed <- function(fit) {
+    datas <- purrr::map(originals, \(d) {
+      spot <- fit$spots[match(d$cwr_map_id, labels$cwr_map_id)]
+      d |>
+        dplyr::mutate(
+          x = purrr::map_dbl(spot, "x"),
+          y = purrr::map2_dbl(spot, line, \(s, k) s$y + s$baseline_m[k])
+        )
+    })
+    sizes <- purrr::map(original_sizes, \(s) s * fit$scale)
+    \() set_layers(datas, sizes)
+  }
+  list(
+    desktop = placed(desktop),
+    phone = placed(phone),
+    restore = \() set_layers(originals, original_sizes)
+  )
 }

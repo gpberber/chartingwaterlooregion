@@ -120,7 +120,15 @@
   // those, the button falls back to the licence appendix and then to the end of
   // the page: still on the post, just lower down. Renaming the section is the
   // thing that moves it.
-  const end = main.querySelector("#key-terms") ||
+  //
+  // An appendix comes first (Greg, 2026-12-09): a post may end its analysis
+  // with appendices - charts too detailed for the main text - in a div of
+  // class .cwr-appendix, after the end-of-post mark but still in the body of
+  // the post, ahead of the folded reference boxes. The button, and the house
+  // mark drawn above it, go before the first one, so the mark still closes the
+  // piece itself.
+  const end = main.querySelector(".cwr-appendix") ||
+              main.querySelector("#key-terms") ||
               main.querySelector("#data-sources-and-reliability") ||
               main.querySelector("#data-sources") ||
               main.querySelector("#data-and-methods") ||
